@@ -198,6 +198,17 @@ describe("search module", () => {
       assert.ok(Array.isArray(result));
     });
 
+    it("should find an album the autocomplete ranks first over HTTP/2 (issue #87)", async () => {
+      // Live call, like the other store tests. "Amorphis Chapters" has "Chapters" by
+      // Amorphis as the top autocomplete result at relapsealumni.bandcamp.com, but
+      // Bandcamp's edge bot-challenges undici's fetch transport for this endpoint —
+      // this exercises the HTTP/2 path.
+      const results = await searchBandcamp("Amorphis", "Chapters");
+      assert.ok(results.length >= 1, "expected the search to find Chapters");
+      assert.strictEqual(results[0].artist, "Amorphis");
+      assert.strictEqual(results[0].url, "https://relapsealumni.bandcamp.com/album/chapters");
+    });
+
     it("should return empty array for empty input", async () => {
       const result = await searchBandcamp("", "");
       assert.deepStrictEqual(result, []);
