@@ -283,6 +283,58 @@ describe("syncTaggedAlbums() - Roon is the master", () => {
     assert.strictEqual(result.added, 2);
   });
 
+  it("keeps stored buy links when the store search comes back empty", async () => {
+    // Issue #87: an empty search answer (e.g. Bandcamp replying with a bot-challenge
+    // page instead of JSON) must not wipe links already stored for the album. The
+    // upsert simply gets no buyLinks key and preserves the existing ones.
+    const storedLink = {
+      store: "Bandcamp",
+      title: "Tales from the Thousand Lakes",
+      artist: "Amorphis",
+      url: "https://relapsealumni.bandcamp.com/album/tales-from-the-thousand-lakes",
+    };
+    const wishlist = makeWishlist([
+      { artist: "Amorphis", title: "Tales from the Thousand Lakes", source: "roon-tag", buyLinks: [storedLink] },
+    ]);
+
+    const result = await tagSync.syncTaggedAlbums({
+      browseService: browseWithTag([{ artist: "Amorphis", title: "Tales from the Thousand Lakes" }]),
+      wishlist,
+      searchAll: noLinks,
+      tagName: "Wishlist",
+    });
+
+    assert.strictEqual(result.withoutLinks, 1);
+    assert.deepStrictEqual(wishlist.getAll()[0].buyLinks, [storedLink]);
+  });
+
+  it("replaces stored buy links when the search finds results", async () => {
+    const found = {
+      store: "Qobuz",
+      title: "Tales from the Thousand Lakes",
+      artist: "Amorphis",
+      url: "https://www.qobuz.com/fi-en/album/tales-from-the-thousand-lakes/abc",
+    };
+    const wishlist = makeWishlist([
+      {
+        artist: "Amorphis",
+        title: "Tales from the Thousand Lakes",
+        source: "roon-tag",
+        buyLinks: [{ store: "Bandcamp", title: "Old", artist: "Amorphis", url: "https://old.example/album/x" }],
+      },
+    ]);
+
+    const result = await tagSync.syncTaggedAlbums({
+      browseService: browseWithTag([{ artist: "Amorphis", title: "Tales from the Thousand Lakes" }]),
+      wishlist,
+      searchAll: async () => [found],
+      tagName: "Wishlist",
+    });
+
+    assert.strictEqual(result.withLinks, 1);
+    assert.deepStrictEqual(wishlist.getAll()[0].buyLinks, [found]);
+  });
+
   it("removes an album that was untagged in Roon", async () => {
     // The bug this covers: sync was upsert-only, so untagging in Roon left the album
     // on the wishlist forever and the two silently drifted apart.
