@@ -9,6 +9,7 @@ const {
   availableOnQobuz,
   buildQuery,
   rankResults,
+  toBandcampUrl,
 } = require("../src/search");
 
 describe("buildQuery", () => {
@@ -115,6 +116,78 @@ describe("rankResults", () => {
       "Abbey Road",
     );
     assert.strictEqual(results.length, 1);
+  });
+
+  it("should reject a combined release whose title merely contains the wanted title", () => {
+    // Measured live (issue #87): Bandcamp's autocomplete for "Amorphis Tales from
+    // the Thousand Lakes" returns only the combined "... / Black Winter Day" release.
+    // Substring containment must not make that pass as the wanted album.
+    const results = rankResults(
+      [
+        {
+          store: "Bandcamp",
+          title: "Tales from the Thousand Lakes / Black Winter Day",
+          artist: "Amorphis",
+          url: "https://relapsealumni.bandcamp.com/album/tales-from-the-thousand-lakes-black-winter-day",
+        },
+      ],
+      "Amorphis",
+      "Tales from the Thousand Lakes",
+    );
+    assert.deepStrictEqual(results, []);
+  });
+
+  it("should keep a standalone edition-marker word as a containment match", () => {
+    // "Master of Puppets Remastered" (no parentheses) is an edition of the wanted
+    // album, not a different release: the remainder is only an edition marker.
+    const results = rankResults(
+      [
+        {
+          store: "Bandcamp",
+          title: "Master of Puppets Remastered",
+          artist: "Metallica",
+          url: "https://metallica.bandcamp.com/album/master-of-puppets-remastered",
+        },
+      ],
+      "Metallica",
+      "Master of Puppets",
+    );
+    assert.strictEqual(results.length, 1);
+  });
+});
+
+describe("toBandcampUrl (issue #87)", () => {
+  it("returns the full album URL from item_url_path", () => {
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "https://machinaesupremacy.bandcamp.com",
+        item_url_path: "https://machinaesupremacy.bandcamp.com/album/machinae-supremacy",
+      }),
+      "https://machinaesupremacy.bandcamp.com/album/machinae-supremacy",
+    );
+  });
+
+  it("joins a relative item_url_path with the artist root", () => {
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "https://machinaesupremacy.bandcamp.com/",
+        item_url_path: "/album/machinae-supremacy",
+      }),
+      "https://machinaesupremacy.bandcamp.com/album/machinae-supremacy",
+    );
+  });
+
+  it("returns null when only the artist root is present — that is not an album link", () => {
+    assert.strictEqual(toBandcampUrl({ item_url_root: "https://amorphis.bandcamp.com" }), null);
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "https://relapsealumni.bandcamp.com",
+        item_url_path: "https://relapsealumni.bandcamp.com/track/black-winter-day",
+      }),
+      null,
+    );
+    assert.strictEqual(toBandcampUrl({}), null);
+    assert.strictEqual(toBandcampUrl(null), null);
   });
 });
 

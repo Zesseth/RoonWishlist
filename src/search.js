@@ -165,7 +165,17 @@ function scoreField(actual, expected) {
   const actualSimple = simplifyTitle(actual);
   const expectedSimple = simplifyTitle(expected);
   if (actualSimple && actualSimple === expectedSimple) return 85;
-  if (actualExact.includes(expectedExact) || expectedExact.includes(actualExact)) return 65;
+  if (actualExact.includes(expectedExact) || expectedExact.includes(actualExact)) {
+    // Containment is only the same album when the extra material is punctuation or an
+    // edition marker: "Tales from the Thousand Lakes / Black Winter Day" is a combined
+    // release, not an edition of the wanted album, and must not earn containment
+    // credit (measured live, issue #87). Both strings are already normalized lowercase
+    // here, so the case-sensitive EDITION_MARKERS still matches the remainder.
+    const longer = actualExact.length >= expectedExact.length ? actualExact : expectedExact;
+    const shorter = longer === actualExact ? expectedExact : actualExact;
+    const remainder = longer.slice(longer.indexOf(shorter) + shorter.length);
+    if (!remainder.replace(EDITION_MARKERS, " ").replace(/[^a-z0-9]/g, "")) return 65;
+  }
 
   return Math.round(tokenOverlap(actualSimple || actualExact, expectedSimple || expectedExact) * 50);
 }
@@ -272,11 +282,15 @@ function buildQuery(artist, title) {
 
 function toBandcampUrl(item) {
   if (!item) return null;
-  if (item.item_url_path && /^https?:\/\//.test(item.item_url_path)) return item.item_url_path;
-  if (item.item_url_root && item.item_url_path) {
-    return `${item.item_url_root.replace(/\/$/, "")}/${String(item.item_url_path).replace(/^\//, "")}`;
+  let url = null;
+  if (item.item_url_path && /^https?:\/\//.test(item.item_url_path)) {
+    url = item.item_url_path;
+  } else if (item.item_url_root && item.item_url_path) {
+    url = `${item.item_url_root.replace(/\/$/, "")}/${String(item.item_url_path).replace(/^\//, "")}`;
   }
-  return item.item_url_root || null;
+  // Only an album page is a usable buy link: falling back to the bare artist root
+  // would store a link that points at no album at all (issue #87).
+  return url && /\/album\//.test(url) ? url : null;
 }
 
 function getQobuzAppIds() {
@@ -506,4 +520,5 @@ module.exports = {
   localizeQobuzUrl,
   buildQuery,
   rankResults,
+  toBandcampUrl,
 };
