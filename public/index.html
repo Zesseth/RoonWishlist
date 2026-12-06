@@ -1305,6 +1305,12 @@
       }
     }
 
+    // Stored links are validated on write (src/wishlist.js), but wishlist.json can
+    // also be hand-edited: never put a non-http(s) URL into an href.
+    function safeUrl(u) {
+      return /^https?:\/\//i.test(String(u || "")) ? u : "#";
+    }
+
     function renderStoreResults(box, results, fallbackArtist, fallbackTitle) {
       const list = document.createElement("ul");
       list.className = "list";
@@ -1314,7 +1320,7 @@
         left.style.minWidth = "0";
         left.innerHTML =
           '<span class="store">' + esc(r.store) + '</span>' +
-          '<a href="' + esc(r.url) + '" target="_blank" rel="noopener">' +
+          '<a href="' + esc(safeUrl(r.url)) + '" target="_blank" rel="noopener">' +
           esc(r.artist || fallbackArtist) + ' &mdash; ' + esc(r.title || fallbackTitle) + '</a>';
         item.appendChild(left);
         list.appendChild(item);
