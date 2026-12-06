@@ -339,9 +339,16 @@ async function buildTaggedWishlist({ browseService, searchAll, tagName, onProgre
     } else {
       try {
         const buyLinks = await searchAll(album.artist, album.title);
-        next.buyLinks = buyLinks;
-        if (buyLinks.length) withLinks += 1;
-        else withoutLinks += 1;
+        if (buyLinks.length) {
+          next.buyLinks = buyLinks;
+          withLinks += 1;
+        } else {
+          // An empty answer is not proof the album left the stores: the Bandcamp API
+          // intermittently answers with a bot-challenge page instead of JSON, and one
+          // unlucky sync must not wipe the links already stored (#87). Leaving
+          // buyLinks unset makes the upsert keep the existing links.
+          withoutLinks += 1;
+        }
       } catch {
         lookupErrors += 1;
       }

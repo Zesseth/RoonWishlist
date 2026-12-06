@@ -2,6 +2,8 @@
 
 const assert = require("node:assert");
 const { describe, it } = require("node:test");
+const { EventEmitter } = require("node:events");
+const http2 = require("node:http2");
 const {
   searchBandcamp,
   searchQobuz,
@@ -9,6 +11,7 @@ const {
   availableOnQobuz,
   buildQuery,
   rankResults,
+  toBandcampUrl,
   parseBandcampTralbum,
   parseQobuzPagePrice,
   qobuzPriceFromAlbum,
@@ -119,6 +122,78 @@ describe("rankResults", () => {
     );
     assert.strictEqual(results.length, 1);
   });
+
+  it("should reject a combined release whose title merely contains the wanted title", () => {
+    // Measured live (issue #87): Bandcamp's autocomplete for "Amorphis Tales from
+    // the Thousand Lakes" returns only the combined "... / Black Winter Day" release.
+    // Substring containment must not make that pass as the wanted album.
+    const results = rankResults(
+      [
+        {
+          store: "Bandcamp",
+          title: "Tales from the Thousand Lakes / Black Winter Day",
+          artist: "Amorphis",
+          url: "https://relapsealumni.bandcamp.com/album/tales-from-the-thousand-lakes-black-winter-day",
+        },
+      ],
+      "Amorphis",
+      "Tales from the Thousand Lakes",
+    );
+    assert.deepStrictEqual(results, []);
+  });
+
+  it("should keep a standalone edition-marker word as a containment match", () => {
+    // "Master of Puppets Remastered" (no parentheses) is an edition of the wanted
+    // album, not a different release: the remainder is only an edition marker.
+    const results = rankResults(
+      [
+        {
+          store: "Bandcamp",
+          title: "Master of Puppets Remastered",
+          artist: "Metallica",
+          url: "https://metallica.bandcamp.com/album/master-of-puppets-remastered",
+        },
+      ],
+      "Metallica",
+      "Master of Puppets",
+    );
+    assert.strictEqual(results.length, 1);
+  });
+});
+
+describe("toBandcampUrl (issue #87)", () => {
+  it("returns the full album URL from item_url_path", () => {
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "https://machinaesupremacy.bandcamp.com",
+        item_url_path: "https://machinaesupremacy.bandcamp.com/album/machinae-supremacy",
+      }),
+      "https://machinaesupremacy.bandcamp.com/album/machinae-supremacy",
+    );
+  });
+
+  it("joins a relative item_url_path with the artist root", () => {
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "https://machinaesupremacy.bandcamp.com/",
+        item_url_path: "/album/machinae-supremacy",
+      }),
+      "https://machinaesupremacy.bandcamp.com/album/machinae-supremacy",
+    );
+  });
+
+  it("returns null when only the artist root is present — that is not an album link", () => {
+    assert.strictEqual(toBandcampUrl({ item_url_root: "https://amorphis.bandcamp.com" }), null);
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "https://relapsealumni.bandcamp.com",
+        item_url_path: "https://relapsealumni.bandcamp.com/track/black-winter-day",
+      }),
+      null,
+    );
+    assert.strictEqual(toBandcampUrl({}), null);
+    assert.strictEqual(toBandcampUrl(null), null);
+  });
 });
 
 describe("search module", () => {
@@ -126,6 +201,17 @@ describe("search module", () => {
     it("should return array for valid input", async () => {
       const result = await searchBandcamp("The Beatles", "Abbey Road");
       assert.ok(Array.isArray(result));
+    });
+
+    it("should find an album the autocomplete ranks first over HTTP/2 (issue #87)", async () => {
+      // Live call, like the other store tests. "Amorphis Chapters" has "Chapters" by
+      // Amorphis as the top autocomplete result at relapsealumni.bandcamp.com, but
+      // Bandcamp's edge bot-challenges undici's fetch transport for this endpoint —
+      // this exercises the HTTP/2 path.
+      const results = await searchBandcamp("Amorphis", "Chapters");
+      assert.ok(results.length >= 1, "expected the search to find Chapters");
+      assert.strictEqual(results[0].artist, "Amorphis");
+      assert.strictEqual(results[0].url, "https://relapsealumni.bandcamp.com/album/chapters");
     });
 
     it("should return empty array for empty input", async () => {
@@ -458,10 +544,45 @@ describe("price extraction (issue #48)", () => {
     });
 
     function stubFetch(handler) {
-      const original = globalThis.fetch;
+      const originalFetch = globalThis.fetch;
+      const originalConnect = http2.connect;
       globalThis.fetch = async (url, options) => handler(String(url), options || {});
+      // Bandcamp API calls go over HTTP/2 first (issue #87); stub that transport too
+      // so the autocomplete/mobile-API calls reach the same handler. Those URLs are
+      // always JSON, so the fake session always answers with a JSON content-type.
+      http2.connect = (origin) => {
+        const session = new EventEmitter();
+        session.close = () => {};
+        session.request = (headers) => {
+          const req = new EventEmitter();
+          const url = `${origin}${headers[":path"]}`;
+          req.resume = () => {};
+          req.close = () => {};
+          req.end = () => {
+            process.nextTick(async () => {
+              try {
+                const resp = await handler(url, headers);
+                if (!resp.ok) {
+                  req.emit("response", { ":status": resp.status, "content-type": "text/html" });
+                  req.emit("end");
+                  return;
+                }
+                const text = await resp.text();
+                req.emit("response", { ":status": 200, "content-type": "application/json" });
+                req.emit("data", text);
+                req.emit("end");
+              } catch (error) {
+                req.emit("error", error);
+              }
+            });
+          };
+          return req;
+        };
+        return session;
+      };
       return () => {
-        globalThis.fetch = original;
+        globalThis.fetch = originalFetch;
+        http2.connect = originalConnect;
       };
     }
 
