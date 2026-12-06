@@ -121,6 +121,19 @@ describe("wishlist module", () => {
       assert.strictEqual(items[0].buyLinks[0].store, "Valid");
     });
 
+    it("should drop buyLinks whose url is not a plain http(s) URL (stored-XSS guard)", () => {
+      const buyLinks = [
+        { store: "Bandcamp", url: "javascript:alert(1)" },
+        { store: "Bandcamp", url: "data:text/html,<script>alert(1)</script>" },
+        { store: "Bandcamp", url: "file:///etc/passwd" },
+        { store: "Bandcamp", url: "https://ok.bandcamp.com/album/x" },
+      ];
+      wishlist.add({ artist: "Test Artist", title: "Test Album", buyLinks });
+      const links = wishlist.getAll()[0].buyLinks;
+      assert.strictEqual(links.length, 1);
+      assert.strictEqual(links[0].url, "https://ok.bandcamp.com/album/x");
+    });
+
     it("should keep store-provided price fields on buy links", () => {
       const buyLinks = [
         {

@@ -145,6 +145,20 @@ function promoteSource(existingSource, incomingSource) {
   return existingSource;
 }
 
+// Buy links are rendered as clickable hrefs in the web UI, so a stored link must
+// be a plain http(s) URL — anything else (javascript:, data:, file:, ...) would
+// be a stored-XSS vector. Outbound fetches of store URLs are host-checked
+// separately in src/search.js.
+function isSafeStoreUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url || ""));
+  } catch {
+    return false;
+  }
+  return parsed.protocol === "https:" || parsed.protocol === "http:";
+}
+
 function normalizeBuyLinks(links) {
   if (!Array.isArray(links)) return undefined;
   return links
@@ -169,11 +183,11 @@ function normalizeBuyLinks(links) {
       if (quality) normalized.quality = quality.slice(0, 60);
       return normalized;
     })
-    .filter((link) => link.store && link.url);
+    .filter((link) => link.store && isSafeStoreUrl(link.url));
 }
 
 function sameAlbum(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-module.exports = { add, upsert, remove, replaceAll, getAll };
+module.exports = { add, upsert, remove, replaceAll, getAll, isSafeStoreUrl };

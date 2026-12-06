@@ -1185,6 +1185,12 @@
       return price.toFixed(2);
     }
 
+    // Stored links are validated on write (src/wishlist.js), but wishlist.json can
+    // also be hand-edited: never put a non-http(s) URL into an href.
+    function safeUrl(u) {
+      return /^https?:\/\//i.test(String(u || "")) ? u : "#";
+    }
+
     function renderStoreResults(box, results, fallbackArtist, fallbackTitle) {
       const list = document.createElement("ul");
       list.className = "list";
@@ -1195,12 +1201,12 @@
         // Store-provided price only: the store's own formatted string when we
         // have it, otherwise the numeric price in its currency. No price field,
         // no price shown — never an estimate.
-        const priceText = typeof r.price === "number"
+        const priceText = typeof r.price === "number" && Number.isFinite(r.price)
           ? (r.displayPrice || formatPrice(r.price, r.currency))
           : "";
         left.innerHTML =
           '<span class="store">' + esc(r.store) + '</span>' +
-          '<a href="' + esc(r.url) + '" target="_blank" rel="noopener">' +
+          '<a href="' + esc(safeUrl(r.url)) + '" target="_blank" rel="noopener">' +
           esc(r.artist || fallbackArtist) + ' &mdash; ' + esc(r.title || fallbackTitle) + '</a>' +
           (priceText
             ? '<span class="store-price">' + esc(priceText) + (r.quality ? ' &middot; ' + esc(r.quality) : '') + '</span>'

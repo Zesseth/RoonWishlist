@@ -29,6 +29,7 @@ const DEFAULT_QOBUZ_APP_ID = "712109809";
 const FALLBACK_QOBUZ_APP_IDS = ["231339556", "546568742"];
 const TIMEOUT_MS = 10000;
 const MAX_RETRIES = 3;
+const MAX_PAGE_CHARS = 2 * 1024 * 1024;
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const RESULT_LIMIT = 1;
 const MIN_MATCH_SCORE = 240;
@@ -224,6 +225,12 @@ async function requestText(url, options = {}) {
 
       if (resp.ok) {
         const text = await resp.text();
+        // Storefront pages are parsed, not displayed, and the body is cached: a
+        // pathologically large answer is treated as a failure instead of being
+        // stored and scanned (2 MB is well above any real album page).
+        if (text.length > MAX_PAGE_CHARS) {
+          return { ok: false, status: resp.status, error: new Error("page too large") };
+        }
         setCached(cacheKey, text);
         return { ok: true, text, status: resp.status, cached: false };
       }
@@ -422,6 +429,24 @@ function buildQuery(artist, title) {
     .join(" ");
 }
 
+function isBandcampUrl(url) {
+  try {
+    const host = new URL(String(url || "")).hostname.toLowerCase();
+    return host === "bandcamp.com" || host.endsWith(".bandcamp.com");
+  } catch {
+    return false;
+  }
+}
+
+function isQobuzUrl(url) {
+  try {
+    const host = new URL(String(url || "")).hostname.toLowerCase();
+    return host === "qobuz.com" || host.endsWith(".qobuz.com");
+  } catch {
+    return false;
+  }
+}
+
 function toBandcampUrl(item) {
   if (!item) return null;
   let url = null;
@@ -431,8 +456,10 @@ function toBandcampUrl(item) {
     url = `${item.item_url_root.replace(/\/$/, "")}/${String(item.item_url_path).replace(/^\//, "")}`;
   }
   // Only an album page is a usable buy link: falling back to the bare artist root
-  // would store a link that points at no album at all (issue #87).
-  return url && /\/album\//.test(url) ? url : null;
+  // would store a link that points at no album at all (issue #87). The host must
+  // be Bandcamp's own — the autocomplete payload is an API response, and the
+  // resulting URL is both stored and fetched for the price lookup.
+  return url && /\/album\//.test(url) && isBandcampUrl(url) ? url : null;
 }
 
 function getQobuzAppIds() {
@@ -519,7 +546,8 @@ function parseBandcampTralbum(html) {
 // keyed by the album/band ids the autocomplete result already carried. Either
 // way the price is the store's own value; any failure just means no price.
 async function attachBandcampPrice(result) {
-  if (!result || !result.url) return result;
+  // The URL comes from the autocomplete payload: only fetch Bandcamp's own pages.
+  if (!result || !isBandcampUrl(result.url)) return result;
   const next = { ...result };
 
   const resp = await requestText(result.url, { headers: PAGE_HEADERS });
@@ -640,7 +668,8 @@ function parseQobuzPagePrice(html) {
 // A result without a price from the search item gets one fetch of its own
 // localized store page (cached). Failure just means no price, never a guess.
 async function attachQobuzPrice(result) {
-  if (!result || !result.url) return result;
+  // The URL comes from the Qobuz payload: only fetch Qobuz's own storefront pages.
+  if (!result || !isQobuzUrl(result.url)) return result;
   const next = { ...result };
   if (next.price === undefined) {
     const resp = await requestText(result.url, { headers: PAGE_HEADERS });
@@ -790,6 +819,7 @@ async function searchQobuz(artist, title, country = DEFAULT_COUNTRY) {
           item.artist &&
           item.artist.name &&
           item.url &&
+          isQobuzUrl(/^https?:\/\//.test(item.url) ? item.url : `https://www.qobuz.com${item.url}`) &&
           item.purchasable !== false,
       )
       .map((item) => {
