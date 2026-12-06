@@ -7,6 +7,27 @@ for what that means for this Roon extension).
 
 ## [Unreleased]
 
+## [1.9.2] - 2026-12-04
+
+### Fixed
+
+- Bandcamp buy links no longer disappear on sync and no longer point at the wrong
+  release (#87):
+  - A store search that comes back empty (or fails) no longer wipes the buy links
+    already stored for an album: the Roon tag sync and the web UI's "Search stores"
+    keep the existing links instead of persisting an empty `buyLinks` array.
+  - The Bandcamp autocomplete API is now called over HTTP/2 (built-in `node:http2`,
+    no new dependency): its edge serves an HTML bot-challenge page to Node's default
+    fetch transport (undici), which made the search fail from Node and — combined
+    with the wipe above — lose links in bulk. A non-JSON 200 response is now treated
+    as a retryable challenge.
+  - Combined releases (e.g. "Tales from the Thousand Lakes / Black Winter Day") no
+    longer pass as the wanted album: substring containment only counts when the extra
+    material is punctuation/edition markers, and results without an `/album/` path
+    (e.g. the artist's root page) are rejected.
+  - A title-only fallback query is tried when the combined and punctuation-stripped
+    queries find nothing; ranking still requires the artist to match.
+
 ## [1.9.1] - 2026-10-04
 
 ### Fixed
@@ -269,6 +290,7 @@ for what that means for this Roon extension).
 - Store-link refresh when the Qobuz country changes.
 
 [Unreleased]: https://github.com/Zesseth/RoonWishlist/compare/v1.9.1...HEAD
+[1.9.2]: https://github.com/Zesseth/RoonWishlist/compare/v1.9.1...v1.9.2
 [1.9.1]: https://github.com/Zesseth/RoonWishlist/compare/v1.9.0...v1.9.1
 [1.9.0]: https://github.com/Zesseth/RoonWishlist/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/Zesseth/RoonWishlist/compare/v1.7.0...v1.8.0

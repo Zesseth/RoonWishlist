@@ -1,5 +1,7 @@
 "use strict";
 
+const http2 = require("node:http2");
+
 const log = require("./logger").defaultLogger;
 const { DEFAULT_COUNTRY, localeForCountry, normalizeCountry } = require("./qobuz_location");
 
@@ -56,6 +58,92 @@ function setCached(key, value) {
   });
 }
 
+// Single attempt over Node's built-in fetch (undici, HTTP/1.1).
+async function requestJsonFetchOnce(finalUrl, { method, headers, body }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const resp = await fetch(finalUrl, {
+      method,
+      headers: { ...HTTP_HEADERS, ...(headers || {}) },
+      body,
+      signal: controller.signal,
+    });
+
+    if (resp.ok) {
+      const data = await resp.json();
+      return { ok: true, data, status: resp.status };
+    }
+
+    return { ok: false, status: resp.status, error: new Error(`HTTP ${resp.status}`) };
+  } catch (error) {
+    // A non-JSON 200 (bot challenge) lands here via resp.json() throwing; it is
+    // reported as status-less so the caller retries instead of treating it as final.
+    return { ok: false, status: null, error };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Single attempt over HTTP/2. Bandcamp's edge serves an HTML bot-challenge page to
+// undici's HTTP/1.1 TLS fingerprint but answers HTTP/2 clients with JSON (measured
+// live 2026-12-04, issue #87: 12/12 fetch requests challenged, 3/3 http2 requests
+// returned JSON for the same URL/headers). Built-in module, no new dependency.
+function requestJsonH2Once(finalUrl, { method, headers, body }) {
+  return new Promise((resolve) => {
+    let target;
+    try {
+      target = new URL(finalUrl);
+    } catch (error) {
+      resolve({ ok: false, status: null, error });
+      return;
+    }
+    const session = http2.connect(target.origin);
+    const reqHeaders = {
+      ":method": method,
+      ":path": target.pathname + target.search,
+      ...HTTP_HEADERS,
+      ...(headers || {}),
+    };
+    if (body != null) reqHeaders["content-length"] = String(Buffer.byteLength(body));
+    const req = session.request(reqHeaders);
+    let text = "";
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { session.close(); } catch {}
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      try { req.close(http2.constants.NGHTTP2_CANCEL); } catch {}
+      finish({ ok: false, status: null, error: new Error("timeout") });
+    }, TIMEOUT_MS);
+    session.on("error", () => {});
+    req.on("response", (respHeaders) => {
+      const status = respHeaders[":status"];
+      const ct = String(respHeaders["content-type"] || "");
+      // Same rule as the fetch path: a 200 that is not JSON is a challenge and must
+      // be retried, so it is reported as status-less rather than as a final 200.
+      if (status !== 200 || !ct.includes("json")) {
+        req.resume();
+        finish({ ok: false, status: null, error: new Error(`HTTP ${status} ${ct || "no content-type"}`) });
+      }
+    });
+    req.on("data", (chunk) => { text += chunk; });
+    req.on("end", () => {
+      try {
+        finish({ ok: true, data: JSON.parse(text), status: 200 });
+      } catch (error) {
+        finish({ ok: false, status: null, error });
+      }
+    });
+    req.on("error", (error) => finish({ ok: false, status: null, error }));
+    req.end(body != null ? body : undefined);
+  });
+}
+
 async function requestJson(url, options = {}) {
   const method = options.method || "GET";
   const finalUrl = buildUrl(url, options.params);
@@ -66,43 +154,28 @@ async function requestJson(url, options = {}) {
     return { ok: true, data: cached, status: 200, cached: true };
   }
 
+  const maxRetries = options.retries || MAX_RETRIES;
+  const backoffMs = options.backoffMs || 200;
+  const attemptOptions = { method, headers: options.headers, body };
   let lastResult = { ok: false, status: null, error: null };
 
-  for (let attempt = 1; attempt <= MAX_RETRIES; attempt += 1) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
+    const result = options.h2
+      ? await requestJsonH2Once(finalUrl, attemptOptions)
+      : await requestJsonFetchOnce(finalUrl, attemptOptions);
 
-    try {
-      const resp = await fetch(finalUrl, {
-        method,
-        headers: { ...HTTP_HEADERS, ...(options.headers || {}) },
-        body,
-        signal: controller.signal,
-      });
-
-      if (resp.ok) {
-        const data = await resp.json();
-        setCached(cacheKey, data);
-        return { ok: true, data, status: resp.status, cached: false };
-      }
-
-      lastResult = {
-        ok: false,
-        status: resp.status,
-        error: new Error(`HTTP ${resp.status}`),
-      };
-
-      if (resp.status < 500 && resp.status !== 429) {
-        return lastResult;
-      }
-    } catch (error) {
-      lastResult = { ok: false, status: null, error };
-    } finally {
-      clearTimeout(timer);
+    if (result.ok) {
+      setCached(cacheKey, result.data);
+      return { ok: true, data: result.data, status: result.status, cached: false };
     }
 
-    if (attempt < MAX_RETRIES) {
-      await sleep(200 * attempt);
+    lastResult = result;
+    if (result.status && result.status < 500 && result.status !== 429) {
+      return lastResult;
+    }
+
+    if (attempt < maxRetries) {
+      await sleep(backoffMs * attempt);
     }
   }
 
@@ -165,7 +238,17 @@ function scoreField(actual, expected) {
   const actualSimple = simplifyTitle(actual);
   const expectedSimple = simplifyTitle(expected);
   if (actualSimple && actualSimple === expectedSimple) return 85;
-  if (actualExact.includes(expectedExact) || expectedExact.includes(actualExact)) return 65;
+  if (actualExact.includes(expectedExact) || expectedExact.includes(actualExact)) {
+    // Containment is only the same album when the extra material is punctuation or an
+    // edition marker: "Tales from the Thousand Lakes / Black Winter Day" is a combined
+    // release, not an edition of the wanted album, and must not earn containment
+    // credit (measured live, issue #87). Both strings are already normalized lowercase
+    // here, so the case-sensitive EDITION_MARKERS still matches the remainder.
+    const longer = actualExact.length >= expectedExact.length ? actualExact : expectedExact;
+    const shorter = longer === actualExact ? expectedExact : actualExact;
+    const remainder = longer.slice(longer.indexOf(shorter) + shorter.length);
+    if (!remainder.replace(EDITION_MARKERS, " ").replace(/[^a-z0-9]/g, "")) return 65;
+  }
 
   return Math.round(tokenOverlap(actualSimple || actualExact, expectedSimple || expectedExact) * 50);
 }
@@ -272,11 +355,15 @@ function buildQuery(artist, title) {
 
 function toBandcampUrl(item) {
   if (!item) return null;
-  if (item.item_url_path && /^https?:\/\//.test(item.item_url_path)) return item.item_url_path;
-  if (item.item_url_root && item.item_url_path) {
-    return `${item.item_url_root.replace(/\/$/, "")}/${String(item.item_url_path).replace(/^\//, "")}`;
+  let url = null;
+  if (item.item_url_path && /^https?:\/\//.test(item.item_url_path)) {
+    url = item.item_url_path;
+  } else if (item.item_url_root && item.item_url_path) {
+    url = `${item.item_url_root.replace(/\/$/, "")}/${String(item.item_url_path).replace(/^\//, "")}`;
   }
-  return item.item_url_root || null;
+  // Only an album page is a usable buy link: falling back to the bare artist root
+  // would store a link that points at no album at all (issue #87).
+  return url && /\/album\//.test(url) ? url : null;
 }
 
 function getQobuzAppIds() {
@@ -295,20 +382,35 @@ function stripPunctuation(value) {
     .trim();
 }
 
-async function bandcampRanked(query, artist, title) {
-  const response = await requestJson(BANDCAMP_API_URL, {
+// The Bandcamp autocomplete API is called over HTTP/2 first (see requestJsonH2Once —
+// its edge bot-challenges undici's fetch transport), with plain fetch kept as fallback.
+async function bandcampApiCall(payload) {
+  const headers = {
+    "Content-Type": "application/json; charset=UTF-8",
+    Origin: "https://bandcamp.com",
+    Referer: "https://bandcamp.com/",
+  };
+  const body = JSON.stringify(payload);
+  let response = await requestJson(BANDCAMP_API_URL, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json; charset=UTF-8",
-      Origin: "https://bandcamp.com",
-      Referer: "https://bandcamp.com/",
-    },
-    body: JSON.stringify({
-      search_text: query,
-      search_filter: "a",
-      full_page: false,
-      fan_id: null,
-    }),
+    h2: true,
+    retries: 4,
+    backoffMs: 400,
+    headers,
+    body,
+  });
+  if (!response.ok) {
+    response = await requestJson(BANDCAMP_API_URL, { method: "POST", headers, body });
+  }
+  return response;
+}
+
+async function bandcampRanked(query, artist, title) {
+  const response = await bandcampApiCall({
+    search_text: query,
+    search_filter: "a",
+    full_page: false,
+    fan_id: null,
   });
 
   if (!response.ok) return [];
@@ -337,11 +439,21 @@ async function searchBandcamp(artist, title) {
 
   let ranked = await bandcampRanked(query, artist, title);
   if (!ranked.length) {
-    // One retry with the punctuation stripped, then give up: an empty first
-    // answer is usually either this exact failure or an album that is not there.
+    // One retry with the punctuation stripped: an empty first answer is usually
+    // either this exact failure or an album that is not there.
     const fallbackQuery = buildQuery(stripPunctuation(artist), stripPunctuation(title));
     if (fallbackQuery && fallbackQuery !== query) {
       ranked = await bandcampRanked(fallbackQuery, artist, title);
+    }
+  }
+  if (!ranked.length && title) {
+    // Last resort, title only: the artist spelling in Roon metadata can differ from
+    // Bandcamp's enough that the combined query misses while the title alone hits
+    // (issue #87). Ranking still requires the artist to match, so a same-titled
+    // album by a different act cannot sneak in.
+    const titleOnly = buildQuery("", title);
+    if (titleOnly && titleOnly !== query) {
+      ranked = await bandcampRanked(titleOnly, artist, title);
     }
   }
   return ranked;
@@ -506,4 +618,5 @@ module.exports = {
   localizeQobuzUrl,
   buildQuery,
   rankResults,
+  toBandcampUrl,
 };
