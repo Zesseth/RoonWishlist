@@ -431,7 +431,12 @@ function buildQuery(artist, title) {
 
 function isBandcampUrl(url) {
   try {
-    const host = new URL(String(url || "")).hostname.toLowerCase();
+    const parsed = new URL(String(url || ""));
+    // Host alone is not enough: javascript://bandcamp.com/... parses with
+    // hostname "bandcamp.com", and the resulting link would be dropped later
+    // by normalizeBuyLinks — wiping previously stored valid links on sync.
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
     return host === "bandcamp.com" || host.endsWith(".bandcamp.com");
   } catch {
     return false;
@@ -440,7 +445,11 @@ function isBandcampUrl(url) {
 
 function isQobuzUrl(url) {
   try {
-    const host = new URL(String(url || "")).hostname.toLowerCase();
+    const parsed = new URL(String(url || ""));
+    // Same scheme rule as isBandcampUrl: a non-http(s) URL can parse with a
+    // matching hostname and would be dropped later by normalizeBuyLinks.
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
     return host === "qobuz.com" || host.endsWith(".qobuz.com");
   } catch {
     return false;
