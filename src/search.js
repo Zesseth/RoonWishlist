@@ -620,12 +620,17 @@ function qobuzPriceFromAlbum(album) {
       price = best.price;
       quality = qobuzQualityLabel(best.maximum_bit_depth, best.maximum_sampling_rate);
       if (typeof best.currency === "string" && best.currency) currency = best.currency;
-      if (typeof best.display_price === "string" && best.display_price) displayPrice = best.display_price;
+      // The formatted price must come from the same tier as the numeric price;
+      // the album-level display_price may describe a different tier.
+      displayPrice = typeof best.display_price === "string" && best.display_price ? best.display_price : null;
     }
   }
   if (price === null && album.hires === true && Number.isFinite(album.hires_price)) {
     price = album.hires_price;
     quality = qobuzQualityLabel(album.maximum_bit_depth, album.maximum_sampling_rate);
+    // The album-level display_price may describe another tier (e.g. CD), so it
+    // must not survive a tier-specific price — the UI formats the number instead.
+    displayPrice = null;
   }
   if (price === null && Number.isFinite(album.price)) {
     price = album.price;
@@ -647,7 +652,7 @@ function qobuzPriceFromAlbum(album) {
 function parseQobuzPagePrice(html) {
   const blocks = String(html || "").match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g) || [];
   const prices = [];
-  let currency = null;
+  const currencies = new Set();
   for (const block of blocks) {
     const inner = block
       .replace(/^<script type="application\/ld\+json">/, "")
@@ -664,24 +669,26 @@ function parseQobuzPagePrice(html) {
       const offers = entry.offers;
       const list = Array.isArray(offers) ? offers : offers ? [offers] : [];
       for (const offer of list) {
-        // Number(null) and Number("") both evaluate to 0 — a missing offer price
-        // must not count as a free offer.
+        // Only a number or a non-blank numeric string can carry a price:
+        // Number(null), Number("") and Number(false) all evaluate to 0.
         const raw = offer && offer.price;
-        if (raw === null || raw === undefined || (typeof raw === "string" && raw.trim() === "")) continue;
-        const value = Number(raw);
+        const value = typeof raw === "number" || (typeof raw === "string" && raw.trim() !== "")
+          ? Number(raw)
+          : NaN;
         if (!Number.isFinite(value)) continue;
         prices.push(value);
-        if (!currency && typeof offer.priceCurrency === "string" && offer.priceCurrency) {
-          currency = offer.priceCurrency;
+        if (typeof offer.priceCurrency === "string" && offer.priceCurrency) {
+          currencies.add(offer.priceCurrency);
         }
       }
     }
   }
-  // Never guess: one price (or several identical ones) is the store's own number;
-  // conflicting offers get no price at all.
+  // Never guess: one price (or several identical ones in a single currency) is
+  // the store's own number; conflicting prices or currencies get no price at all.
   if (!prices.length) return null;
   if (prices.some((p) => p !== prices[0])) return null;
-  return { price: prices[0], currency };
+  if (currencies.size > 1) return null;
+  return { price: prices[0], currency: currencies.size === 1 ? [...currencies][0] : null };
 }
 
 // A result without a price from the search item gets one fetch of its own

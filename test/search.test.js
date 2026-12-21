@@ -510,7 +510,9 @@ describe("price extraction (issue #48)", () => {
       assert.strictEqual(info.price, 13.99);
       assert.strictEqual(info.quality, "24-bit/96 kHz");
       assert.strictEqual(info.currency, "EUR");
-      assert.strictEqual(info.displayPrice, "13,99 €");
+      // The album-level display_price may describe another tier, so it is
+      // dropped when the price comes from hires_price; the UI formats the number.
+      assert.strictEqual(info.displayPrice, null);
     });
 
     it("picks the highest-quality entry when the payload carries per-format offers", () => {
@@ -528,6 +530,20 @@ describe("price extraction (issue #48)", () => {
       const info = qobuzPriceFromAlbum({ price: 8.99, hires: false, maximum_bit_depth: 16, maximum_sampling_rate: 44.1 });
       assert.strictEqual(info.price, 8.99);
       assert.strictEqual(info.quality, "16-bit/44.1 kHz");
+    });
+
+    it("drops the album-level display price when the price comes from hires_price (it may describe another tier)", () => {
+      const info = qobuzPriceFromAlbum({
+        price: 9.99,
+        display_price: "9,99 €",
+        hires: true,
+        hires_price: 13.99,
+        maximum_bit_depth: 24,
+        maximum_sampling_rate: 96,
+        currency: "EUR",
+      });
+      assert.strictEqual(info.price, 13.99);
+      assert.strictEqual(info.displayPrice, null);
     });
 
     it("returns null when the payload carries no price at all", () => {
@@ -587,6 +603,28 @@ describe("price extraction (issue #48)", () => {
         offers: [{ "@type": "Offer", priceCurrency: "EUR", price: null }],
       });
       assert.strictEqual(parseQobuzPagePrice(allNull), null);
+    });
+
+    it("returns null when offers agree on price but conflict on currency", () => {
+      const html = pageWithLdJson({
+        "@type": "Product",
+        offers: [
+          { "@type": "Offer", priceCurrency: "USD", price: 10 },
+          { "@type": "Offer", priceCurrency: "EUR", price: 10 },
+        ],
+      });
+      assert.strictEqual(parseQobuzPagePrice(html), null);
+    });
+
+    it("ignores boolean offer prices instead of coercing them to 0 or 1", () => {
+      const html = pageWithLdJson({
+        "@type": "Product",
+        offers: [
+          { "@type": "Offer", priceCurrency: "EUR", price: false },
+          { "@type": "Offer", priceCurrency: "EUR", price: 20.49 },
+        ],
+      });
+      assert.deepStrictEqual(parseQobuzPagePrice(html), { price: 20.49, currency: "EUR" });
     });
 
     it("ignores non-product JSON-LD and analytics blobs, returns null without any offer", () => {

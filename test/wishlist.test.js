@@ -184,6 +184,17 @@ describe("wishlist module", () => {
       assert.strictEqual(links[2].price, undefined);
       assert.strictEqual(links[3].price, 13.99);
     });
+
+    it("should drop boolean prices instead of coercing them to 0 or 1", () => {
+      const buyLinks = [
+        { store: "Bandcamp", url: "https://x.bandcamp.com/album/false", price: false },
+        { store: "Bandcamp", url: "https://x.bandcamp.com/album/true", price: true },
+      ];
+      wishlist.add({ artist: "Test Artist", title: "Test Album", buyLinks });
+      const links = wishlist.getAll()[0].buyLinks;
+      assert.strictEqual(links[0].price, undefined);
+      assert.strictEqual(links[1].price, undefined);
+    });
   });
 
   describe("remove()", () => {
