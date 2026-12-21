@@ -168,6 +168,22 @@ describe("wishlist module", () => {
       assert.strictEqual(links[1].price, undefined);
       assert.strictEqual(links[2].price, undefined);
     });
+
+    it("should drop null and blank prices instead of coercing them to 0 (Number(null) === 0)", () => {
+      const buyLinks = [
+        { store: "Bandcamp", url: "https://x.bandcamp.com/album/null", price: null },
+        { store: "Bandcamp", url: "https://x.bandcamp.com/album/empty", price: "" },
+        { store: "Bandcamp", url: "https://x.bandcamp.com/album/blank", price: "   " },
+        { store: "Bandcamp", url: "https://x.bandcamp.com/album/string", price: "13.99" },
+      ];
+      wishlist.add({ artist: "Test Artist", title: "Test Album", buyLinks });
+      const links = wishlist.getAll()[0].buyLinks;
+      assert.strictEqual(links.length, 4);
+      assert.strictEqual(links[0].price, undefined);
+      assert.strictEqual(links[1].price, undefined);
+      assert.strictEqual(links[2].price, undefined);
+      assert.strictEqual(links[3].price, 13.99);
+    });
   });
 
   describe("remove()", () => {

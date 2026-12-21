@@ -631,11 +631,13 @@ function qobuzPriceFromAlbum(album) {
 // the album's listed price as schema.org JSON-LD: a Product/MusicAlbum entry whose
 // offers carry price (number) and priceCurrency — in the currency of the storefront
 // in the URL's locale, i.e. the configured country (fi-en -> EUR). When several
-// offers are present, the highest numeric price wins: that is the Hi-Res tier,
-// which costs more than CD quality and is the edition this wishlist buys.
+// offers are present they must all agree on the price: conflicting offers cannot
+// be attributed to a quality tier without guessing (a deluxe or vinyl offer is not
+// necessarily the Hi-Res one), so no price is attached at all — strict never-guess
+// (owner decision from the PR #86 review).
 function parseQobuzPagePrice(html) {
   const blocks = String(html || "").match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g) || [];
-  let price = null;
+  const prices = [];
   let currency = null;
   for (const block of blocks) {
     const inner = block
@@ -653,16 +655,24 @@ function parseQobuzPagePrice(html) {
       const offers = entry.offers;
       const list = Array.isArray(offers) ? offers : offers ? [offers] : [];
       for (const offer of list) {
-        const value = Number(offer && offer.price);
+        // Number(null) and Number("") both evaluate to 0 — a missing offer price
+        // must not count as a free offer.
+        const raw = offer && offer.price;
+        if (raw === null || raw === undefined || (typeof raw === "string" && raw.trim() === "")) continue;
+        const value = Number(raw);
         if (!Number.isFinite(value)) continue;
-        if (price === null || value > price) price = value;
+        prices.push(value);
         if (!currency && typeof offer.priceCurrency === "string" && offer.priceCurrency) {
           currency = offer.priceCurrency;
         }
       }
     }
   }
-  return price === null ? null : { price, currency };
+  // Never guess: one price (or several identical ones) is the store's own number;
+  // conflicting offers get no price at all.
+  if (!prices.length) return null;
+  if (prices.some((p) => p !== prices[0])) return null;
+  return { price: prices[0], currency };
 }
 
 // A result without a price from the search item gets one fetch of its own

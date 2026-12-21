@@ -173,7 +173,13 @@ function normalizeBuyLinks(links) {
       // one — never an estimate. Currency is the ISO 4217 code; displayPrice is
       // the store's formatted string (e.g. "13,99 €"); quality labels the tier
       // the price refers to (e.g. "24-bit/96 kHz" on Qobuz).
-      const price = Number(link && link.price);
+      // Number(null) and Number("") both evaluate to 0 — a missing price must
+      // never coerce into a "free" price, so reject null/undefined/blank first.
+      const rawPrice = link && link.price;
+      const price = rawPrice === null || rawPrice === undefined ||
+        (typeof rawPrice === "string" && rawPrice.trim() === "")
+        ? NaN
+        : Number(rawPrice);
       if (Number.isFinite(price) && price >= 0) normalized.price = price;
       const currency = String(link && link.currency ? link.currency : "").trim().toUpperCase();
       if (/^[A-Z]{3}$/.test(currency)) normalized.currency = currency;

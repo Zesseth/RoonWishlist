@@ -533,7 +533,7 @@ describe("price extraction (issue #48)", () => {
       assert.deepStrictEqual(parseQobuzPagePrice(html), { price: 20.49, currency: "EUR" });
     });
 
-    it("takes the highest price when several offers are listed (the Hi-Res tier costs more)", () => {
+    it("returns null when several offers conflict — no guessing which tier a price belongs to", () => {
       const html = pageWithLdJson({
         "@type": "Product",
         offers: [
@@ -541,7 +541,35 @@ describe("price extraction (issue #48)", () => {
           { "@type": "Offer", priceCurrency: "EUR", price: 17.99 },
         ],
       });
+      assert.strictEqual(parseQobuzPagePrice(html), null);
+    });
+
+    it("keeps the price when several offers agree on it", () => {
+      const html = pageWithLdJson({
+        "@type": "Product",
+        offers: [
+          { "@type": "Offer", priceCurrency: "EUR", price: 17.99 },
+          { "@type": "Offer", priceCurrency: "EUR", price: 17.99 },
+        ],
+      });
       assert.deepStrictEqual(parseQobuzPagePrice(html), { price: 17.99, currency: "EUR" });
+    });
+
+    it("ignores null and blank offer prices instead of counting them as 0 (Number(null) === 0)", () => {
+      const html = pageWithLdJson({
+        "@type": "Product",
+        offers: [
+          { "@type": "Offer", priceCurrency: "EUR", price: null },
+          { "@type": "Offer", priceCurrency: "EUR", price: "" },
+          { "@type": "Offer", priceCurrency: "EUR", price: 20.49 },
+        ],
+      });
+      assert.deepStrictEqual(parseQobuzPagePrice(html), { price: 20.49, currency: "EUR" });
+      const allNull = pageWithLdJson({
+        "@type": "Product",
+        offers: [{ "@type": "Offer", priceCurrency: "EUR", price: null }],
+      });
+      assert.strictEqual(parseQobuzPagePrice(allNull), null);
     });
 
     it("ignores non-product JSON-LD and analytics blobs, returns null without any offer", () => {
