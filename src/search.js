@@ -28,6 +28,7 @@ const QOBUZ_API_URL = "https://www.qobuz.com/api.json/0.2/album/search";
 const DEFAULT_QOBUZ_APP_ID = "712109809";
 const FALLBACK_QOBUZ_APP_IDS = ["231339556", "546568742"];
 const TIMEOUT_MS = 10000;
+const PRICE_ENRICHMENT_DEADLINE_MS = 15000;
 const MAX_RETRIES = 3;
 const MAX_PAGE_CHARS = 2 * 1024 * 1024;
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -45,8 +46,52 @@ const MAX_TEXT_CACHE_BYTES = 8 * 1024 * 1024;
 const responseCache = new Map();
 let textCacheBytes = 0;
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal && signal.aborted) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const timer = setTimeout(done, ms);
+    function done() {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }
+    function onAbort() {
+      clearTimeout(timer);
+      done();
+    }
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function priceDeadlineError() {
+  return new Error("price enrichment deadline exceeded");
+}
+
+function createPriceEnrichmentDeadline(deadlineMs = PRICE_ENRICHMENT_DEADLINE_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), deadlineMs);
+  return {
+    signal: controller.signal,
+    clear() {
+      clearTimeout(timer);
+    },
+  };
+}
+
+function forwardAbort(signal, controller) {
+  if (!signal) return () => {};
+  if (signal.aborted) {
+    controller.abort();
+    return () => {};
+  }
+  const onAbort = () => controller.abort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  return () => signal.removeEventListener("abort", onAbort);
 }
 
 function buildUrl(url, params) {
@@ -107,8 +152,9 @@ function setCached(key, value) {
 }
 
 // Single attempt over Node's built-in fetch (undici, HTTP/1.1).
-async function requestJsonFetchOnce(finalUrl, { method, headers, body }) {
+async function requestJsonFetchOnce(finalUrl, { method, headers, body, signal: parentSignal, redirect }) {
   const controller = new AbortController();
+  const removeAbortListener = forwardAbort(parentSignal, controller);
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
     const resp = await fetch(finalUrl, {
@@ -116,6 +162,7 @@ async function requestJsonFetchOnce(finalUrl, { method, headers, body }) {
       headers: { ...HTTP_HEADERS, ...(headers || {}) },
       body,
       signal: controller.signal,
+      ...(redirect ? { redirect } : {}),
     });
 
     if (resp.ok) {
@@ -127,9 +174,15 @@ async function requestJsonFetchOnce(finalUrl, { method, headers, body }) {
   } catch (error) {
     // A non-JSON 200 (bot challenge) lands here via resp.json() throwing; it is
     // reported as status-less so the caller retries instead of treating it as final.
-    return { ok: false, status: null, error };
+    return {
+      ok: false,
+      status: null,
+      error: parentSignal && parentSignal.aborted ? priceDeadlineError() : error,
+    };
   } finally {
     clearTimeout(timer);
+    removeAbortListener();
+    controller.abort();
   }
 }
 
@@ -137,7 +190,7 @@ async function requestJsonFetchOnce(finalUrl, { method, headers, body }) {
 // undici's HTTP/1.1 TLS fingerprint but answers HTTP/2 clients with JSON (measured
 // live 2026-12-04, issue #87: 12/12 fetch requests challenged, 3/3 http2 requests
 // returned JSON for the same URL/headers). Built-in module, no new dependency.
-function requestJsonH2Once(finalUrl, { method, headers, body }) {
+function requestJsonH2Once(finalUrl, { method, headers, body, signal: parentSignal }) {
   return new Promise((resolve) => {
     let target;
     try {
@@ -157,10 +210,12 @@ function requestJsonH2Once(finalUrl, { method, headers, body }) {
     const req = session.request(reqHeaders);
     let text = "";
     let settled = false;
+    let onParentAbort = null;
     const finish = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (parentSignal && onParentAbort) parentSignal.removeEventListener("abort", onParentAbort);
       try { session.close(); } catch {}
       resolve(result);
     };
@@ -168,6 +223,10 @@ function requestJsonH2Once(finalUrl, { method, headers, body }) {
       try { req.close(http2.constants.NGHTTP2_CANCEL); } catch {}
       finish({ ok: false, status: null, error: new Error("timeout") });
     }, TIMEOUT_MS);
+    onParentAbort = () => {
+      try { req.close(http2.constants.NGHTTP2_CANCEL); } catch {}
+      finish({ ok: false, status: null, error: priceDeadlineError() });
+    };
     session.on("error", () => {});
     req.on("response", (respHeaders) => {
       const status = respHeaders[":status"];
@@ -188,6 +247,13 @@ function requestJsonH2Once(finalUrl, { method, headers, body }) {
       }
     });
     req.on("error", (error) => finish({ ok: false, status: null, error }));
+    if (parentSignal) {
+      if (parentSignal.aborted) {
+        onParentAbort();
+        return;
+      }
+      parentSignal.addEventListener("abort", onParentAbort, { once: true });
+    }
     req.end(body != null ? body : undefined);
   });
 }
@@ -204,10 +270,13 @@ async function requestJson(url, options = {}) {
 
   const maxRetries = options.retries || MAX_RETRIES;
   const backoffMs = options.backoffMs || 200;
-  const attemptOptions = { method, headers: options.headers, body };
+  const attemptOptions = { method, headers: options.headers, body, signal: options.signal, redirect: options.redirect };
   let lastResult = { ok: false, status: null, error: null };
 
   for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
+    if (options.signal && options.signal.aborted) {
+      return { ok: false, status: null, error: priceDeadlineError() };
+    }
     const result = options.h2
       ? await requestJsonH2Once(finalUrl, attemptOptions)
       : await requestJsonFetchOnce(finalUrl, attemptOptions);
@@ -223,7 +292,7 @@ async function requestJson(url, options = {}) {
     }
 
     if (attempt < maxRetries) {
-      await sleep(backoffMs * attempt);
+      await sleep(backoffMs * attempt, options.signal);
     }
   }
 
@@ -273,7 +342,11 @@ async function requestText(url, options = {}) {
   let lastResult = { ok: false, status: null, error: null };
 
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt += 1) {
+    if (options.signal && options.signal.aborted) {
+      return { ok: false, status: null, error: priceDeadlineError() };
+    }
     const controller = new AbortController();
+    const removeAbortListener = forwardAbort(options.signal, controller);
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
     try {
@@ -282,6 +355,9 @@ async function requestText(url, options = {}) {
         headers: { ...HTTP_HEADERS, ...(options.headers || {}) },
         body,
         signal: controller.signal,
+        // Optional price fetches never follow redirects: an off-site Location
+        // would bypass the initial host allowlist (Copilot review, PR #86).
+        redirect: "manual",
       });
 
       if (resp.ok) {
@@ -313,9 +389,14 @@ async function requestText(url, options = {}) {
         return lastResult;
       }
     } catch (error) {
-      lastResult = { ok: false, status: null, error };
+      lastResult = {
+        ok: false,
+        status: null,
+        error: options.signal && options.signal.aborted ? priceDeadlineError() : error,
+      };
     } finally {
       clearTimeout(timer);
+      removeAbortListener();
       // Release unread response bodies on the early-return paths (oversized
       // Content-Length, non-OK status); a no-op once the body was fully read
       // (Copilot review, PR #86).
@@ -323,7 +404,7 @@ async function requestText(url, options = {}) {
     }
 
     if (attempt < MAX_RETRIES) {
-      await sleep(200 * attempt);
+      await sleep(200 * attempt, options.signal);
     }
   }
 
@@ -356,16 +437,21 @@ function stripEditionWords(value) {
 }
 
 // Release identity for the Hi-Res preference (Copilot review, PR #86): a
-// parenthetical/bracketed segment that contains an edition marker (remaster,
-// deluxe, ...) describes the same release and is removed; any other segment
-// (e.g. "(Live at Wembley)") identifies a different recording and is kept.
-// EDITION_MARKERS is case-sensitive and global, so test a lowercase copy with
-// a non-global regex built from its source.
+// parenthetical/bracketed segment with an edition marker (remaster, deluxe,
+// ...) describes the same release and is removed. Segments that also name a
+// recording variant (live, acoustic, instrumental, demo, orchestral) are kept
+// even when they contain "version" or "edition" — those are different
+// recordings, not editions of the base release. EDITION_MARKERS is
+// case-sensitive and global, so test a lowercase copy with a non-global regex.
 const EDITION_MARKER_TEST = new RegExp(EDITION_MARKERS.source);
+const RECORDING_QUALIFIER_TEST = /\b(?:live|acoustic|instrumental|demo|orchestral)\b/i;
 function releaseIdentity(title) {
-  const stripped = String(title || "").replace(/\([^)]*\)|\[[^\]]*\]/g, (seg) =>
-    EDITION_MARKER_TEST.test(seg.toLowerCase()) ? " " : seg,
-  );
+  const stripped = String(title || "").replace(/\([^)]*\)|\[[^\]]*\]/g, (seg) => {
+    const lower = seg.toLowerCase();
+    const isEdition = EDITION_MARKER_TEST.test(lower);
+    const isRecordingVariant = RECORDING_QUALIFIER_TEST.test(lower);
+    return isEdition && !isRecordingVariant ? " " : seg;
+  });
   return normalizeText(stripped);
 }
 
@@ -648,46 +734,64 @@ function parseBandcampTralbum(html) {
 // challenge page instead (no data-tralbum), fall back to the mobile JSON API
 // keyed by the album/band ids the autocomplete result already carried. Either
 // way the price is the store's own value; any failure just means no price.
-async function attachBandcampPrice(result) {
+async function attachBandcampPrice(result, options = {}) {
   // The URL comes from the autocomplete payload: only fetch Bandcamp's own pages.
   if (!result || !isBandcampUrl(result.url)) return result;
   const next = { ...result };
-
-  const resp = await requestText(result.url, { headers: PAGE_HEADERS });
-  if (resp.ok) {
-    const parsed = parseBandcampTralbum(resp.text);
-    if (parsed && parsed.price !== null) {
-      next.price = parsed.price;
-      if (parsed.currency) next.currency = parsed.currency;
-      return next;
-    }
-  }
-
-  if (result._albumId && result._bandId) {
-    // Public clients call tralbum_details with band_id + tralbum_id +
-    // tralbum_type=a; send both id spellings (the endpoint ignores unknown
-    // params) until the exact shape is verified live from the home server —
-    // this environment only receives Bandcamp's bot-challenge page.
-    const params = {
-      band_id: result._bandId,
-      album_id: result._albumId,
-      tralbum_id: result._albumId,
-      tralbum_type: "a",
-    };
-    // Same edge as the autocomplete API: HTTP/2 first, plain fetch as fallback.
-    let api = await requestJson(BANDCAMP_MOBILE_API_URL, { params, h2: true, retries: 4, backoffMs: 400 });
-    if (!api.ok) {
-      api = await requestJson(BANDCAMP_MOBILE_API_URL, { params });
-    }
-    if (api.ok) {
-      const parsed = bandcampPriceFromTralbumData(api.data);
+  const deadline = createPriceEnrichmentDeadline(options.deadlineMs);
+  try {
+    const resp = await requestText(result.url, { headers: PAGE_HEADERS, signal: deadline.signal });
+    if (deadline.signal.aborted) return next;
+    if (resp.ok) {
+      const parsed = parseBandcampTralbum(resp.text);
       if (parsed && parsed.price !== null) {
         next.price = parsed.price;
-        if (parsed.currency && !next.currency) next.currency = parsed.currency;
+        if (parsed.currency) next.currency = parsed.currency;
+        return next;
       }
     }
+
+    if (result._albumId && result._bandId) {
+      // Public clients call tralbum_details with band_id + tralbum_id +
+      // tralbum_type=a; send both id spellings (the endpoint ignores unknown
+      // params) until the exact shape is verified live from the home server —
+      // this environment only receives Bandcamp's bot-challenge page.
+      const params = {
+        band_id: result._bandId,
+        album_id: result._albumId,
+        tralbum_id: result._albumId,
+        tralbum_type: "a",
+      };
+      // Same edge as the autocomplete API: HTTP/2 first, plain fetch as fallback.
+      // HTTP/2 does not follow Location headers; plain fetch rejects redirects.
+      let api = await requestJson(BANDCAMP_MOBILE_API_URL, {
+        params,
+        h2: true,
+        retries: 4,
+        backoffMs: 400,
+        signal: deadline.signal,
+      });
+      if (deadline.signal.aborted) return next;
+      if (!api.ok) {
+        api = await requestJson(BANDCAMP_MOBILE_API_URL, {
+          params,
+          redirect: "manual",
+          signal: deadline.signal,
+        });
+      }
+      if (deadline.signal.aborted) return next;
+      if (api.ok) {
+        const parsed = bandcampPriceFromTralbumData(api.data);
+        if (parsed && parsed.price !== null) {
+          next.price = parsed.price;
+          if (parsed.currency && !next.currency) next.currency = parsed.currency;
+        }
+      }
+    }
+    return next;
+  } finally {
+    deadline.clear();
   }
-  return next;
 }
 
 function qobuzQualityLabel(bitDepth, samplingRate) {
@@ -745,15 +849,13 @@ function qobuzPriceFromAlbum(album) {
 
 // The public api.json payloads carry no price (measured live: neither album/search
 // items nor album/get have price fields), but the localized storefront page embeds
-// the album's listed price as schema.org JSON-LD: a Product/MusicAlbum entry whose
-// offers carry price (number) and priceCurrency — in the currency of the storefront
-// in the URL's locale, i.e. the configured country (fi-en -> EUR). Owner decision
-// (PR #86 review follow-up): show the Hi-Res tier's price — on Qobuz the Hi-Res
-// download is the most expensive offer, so the highest price is used as its proxy,
-// paired with its own currency. When no Hi-Res edition exists, the remaining
-// offers are the regular edition's prices and the highest of those is shown.
-// Caveat: a deluxe/vinyl offer on the same page would also win — if that appears
-// in live testing, refine with real page data.
+// schema.org JSON-LD offers. Measured live (Netherworlds, issue #48): that amount
+// can be the Sublime subscriber price, so attachQobuzPrice never uses it as a
+// list-price fallback. This parser remains exported for measured page-data tests;
+// parseQobuzPageCurrency below reads only an unambiguous currency when a modal
+// amount needs verification. Standalone parsing policy: digital (OnlineOnly)
+// offers win over physical ones, and the highest remaining price is the Hi-Res
+// proxy paired with its own currency.
 function parseQobuzPagePrice(html) {
   const blocks = String(html || "").match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g) || [];
   const collected = [];
@@ -807,8 +909,36 @@ function parseQobuzPagePrice(html) {
   return { price: best.price, currency: best.currency };
 }
 
-// A result without a price from the search item gets one fetch of its own
-// localized store page (cached). Failure just means no price, never a guess.
+// Returns an ISO currency only when all Qobuz Product/MusicAlbum JSON-LD offers
+// agree on one valid code. This verifies the currency of a modal list price;
+// JSON-LD amounts are never used as a list-price fallback (Copilot review, PR #86).
+function parseQobuzPageCurrency(html) {
+  const blocks = String(html || "").match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g) || [];
+  const currencies = new Set();
+  for (const block of blocks) {
+    const inner = block
+      .replace(/^<script type="application\/ld\+json">/, "")
+      .replace(/<\/script>$/, "");
+    let data;
+    try {
+      data = JSON.parse(inner);
+    } catch {
+      continue;
+    }
+    const entries = Array.isArray(data) ? data : [data];
+    for (const entry of entries) {
+      if (!entry || !/^(Product|MusicAlbum)$/i.test(String(entry["@type"] || ""))) continue;
+      const offers = entry.offers;
+      const list = Array.isArray(offers) ? offers : offers ? [offers] : [];
+      for (const offer of list) {
+        const currency = offer && offer.priceCurrency;
+        if (typeof currency === "string" && /^[A-Z]{3}$/.test(currency)) currencies.add(currency);
+      }
+    }
+  }
+  return currencies.size === 1 ? currencies.values().next().value : null;
+}
+
 // Parses a displayed price like "€17,79" or "17,79 €" (measured on Qobuz
 // fi-en) into a number and an ISO currency code (Copilot review, PR #86):
 // thousands separators in both EU ("1.234,56") and US ("1,234.56") styles,
@@ -874,16 +1004,25 @@ function parseQobuzPurchaseModal(html) {
   const offers = [];
   let hiresLabelSeen = false;
   const inputRe = /<input\b[^>]*\bid="offer-item-(\d+)"[^>]*>/g;
-  let m;
-  while ((m = inputRe.exec(doc)) !== null) {
+  const inputs = [...doc.matchAll(inputRe)];
+  for (let i = 0; i < inputs.length; i += 1) {
+    const m = inputs[i];
     const n = m[1];
-    const labelMatch = doc.match(new RegExp(`id="offer-item-${n}-label"[^>]*title="([^"]*)"`));
+    // Scope label and price extraction to this radio input's own offer. The
+    // previous document-wide 800-char search could read the next offer's price
+    // when this offer's price container was empty (Copilot review, PR #86).
+    const start = m.index;
+    const end = i + 1 < inputs.length ? inputs[i + 1].index : doc.length;
+    const offerDoc = doc.slice(start, end);
+    const labelEnd = offerDoc.indexOf("</label>");
+    const scope = labelEnd === -1 ? offerDoc : offerDoc.slice(0, labelEnd);
+    const labelMatch = scope.match(new RegExp(`id="offer-item-${n}-label"[^>]*title="([^"]*)"`));
     const label = labelMatch ? labelMatch[1] : "";
-    // Copilot review (PR #86): track Hi-Res presence separately from price
-    // parse success — a Hi-Res offer whose price cannot be parsed must not
-    // be substituted with another tier's price.
+    // Track Hi-Res presence separately from price parse success — a Hi-Res
+    // offer whose price cannot be parsed must not be substituted with another
+    // tier's price.
     if (/hi-?res/i.test(label)) hiresLabelSeen = true;
-    const priceMatch = doc.match(new RegExp(`id="offer-item-${n}-price"[\\s\\S]{0,800}?font-bold text-primary">\\s*([^<]+?)\\s*<`));
+    const priceMatch = scope.match(new RegExp(`id="offer-item-${n}-price"[\\s\\S]{0,800}?font-bold text-primary">\\s*([^<]+?)\\s*<`));
     if (!priceMatch) continue;
     const parsed = parseDisplayedPrice(priceMatch[1]);
     if (!parsed) continue;
@@ -906,41 +1045,50 @@ function parseQobuzPurchaseModal(html) {
 // Fetches the purchase modal for an album URL (measured endpoint pattern:
 // <locale>/v4/ajax/purchase-modal/album/<album-id>) and returns its Hi-Res
 // list price. The endpoint's anonymous behavior is unverified from the dev
-// machine (the storefront blocks this IP) — attachQobuzPrice falls back to
-// the JSON-LD page price when this returns null. Live verification is
-// tracked on issue #48.
-async function fetchQobuzModalPrice(albumUrl) {
+// machine (the storefront blocks this IP). A null result means no verified
+// list price; JSON-LD amounts are not used as a fallback because they can be
+// Sublime subscriber prices (issue #48, Copilot review PR #86).
+async function fetchQobuzModalPrice(albumUrl, options = {}) {
   const m = String(albumUrl || "").match(/^(https?:\/\/www\.qobuz\.com(?:\/[a-z]{2}-[a-z]{2})?)\/album\/[^/]+\/([^/?#]+)/i);
   if (!m) return null;
   const modalUrl = `${m[1]}/v4/ajax/purchase-modal/album/${m[2]}`;
   if (!isQobuzUrl(modalUrl)) return null;
-  const resp = await requestText(modalUrl, { headers: PAGE_HEADERS });
+  const resp = await requestText(modalUrl, { headers: PAGE_HEADERS, signal: options.signal });
   if (!resp.ok) return null;
   return parseQobuzPurchaseModal(resp.text);
 }
 
-async function attachQobuzPrice(result) {
+async function attachQobuzPrice(result, options = {}) {
   // The URL comes from the Qobuz payload: only fetch Qobuz's own storefront pages.
   if (!result || !isQobuzUrl(result.url)) return result;
   const next = { ...result };
   if (next.price === undefined && !result._priceLocaleUnsupported) {
-    // Owner decision (PR #86): show the LIST price. The purchase modal carries
-    // per-quality list prices with labels; the page JSON-LD can carry the
-    // Sublime subscriber price instead, so the modal is tried first and the
-    // JSON-LD page parse is the fallback.
-    const modal = await fetchQobuzModalPrice(result.url);
-    if (modal) {
-      next.price = modal.price;
-      if (modal.currency) next.currency = modal.currency;
-    } else {
-      const resp = await requestText(result.url, { headers: PAGE_HEADERS });
-      if (resp.ok) {
-        const parsed = parseQobuzPagePrice(resp.text);
-        if (parsed) {
-          next.price = parsed.price;
-          if (parsed.currency) next.currency = parsed.currency;
+    const deadline = createPriceEnrichmentDeadline(options.deadlineMs);
+    try {
+      // Owner decision (issue #48, PR #86): only the purchase modal is a
+      // verified LIST-price source. Page JSON-LD can carry the Sublime
+      // subscriber price, so a modal failure leaves the link without a price.
+      const modal = await fetchQobuzModalPrice(result.url, { signal: deadline.signal });
+      if (deadline.signal.aborted) return next;
+      if (modal && modal.currency) {
+        next.price = modal.price;
+        next.currency = modal.currency;
+      } else if (modal) {
+        // The modal amount is valid but its display symbol was ambiguous or
+        // unmapped. Read ONLY an unambiguous ISO currency from the localized
+        // page; never substitute the page's amount (Copilot review, PR #86).
+        const resp = await requestText(result.url, { headers: PAGE_HEADERS, signal: deadline.signal });
+        if (deadline.signal.aborted) return next;
+        if (resp.ok) {
+          const currency = parseQobuzPageCurrency(resp.text);
+          if (currency) {
+            next.price = modal.price;
+            next.currency = currency;
+          }
         }
       }
+    } finally {
+      deadline.clear();
     }
   }
   if (next.price !== undefined && !next.quality) {
@@ -1129,13 +1277,19 @@ async function searchQobuz(artist, title, country = DEFAULT_COUNTRY) {
     // match (Copilot review thread, PR #86).
     const topScore = scoreResult(ranked[0], artist, title);
     const topIdentity = releaseIdentity(ranked[0].title);
+    // Quality first; equal-quality ties use the same match ranking as
+    // rankResults instead of relying on API order (Copilot review, PR #86).
     const hiresOffers = credible
       .filter(({ result, score }) => result._hires && releaseIdentity(result.title) === topIdentity && score.artistScore === topScore.artistScore)
-      .map(({ result }) => result);
-    hiresOffers.sort(
-      (a, b) => (b._bit || 0) - (a._bit || 0) || (b._sr || 0) - (a._sr || 0),
-    );
-    const chosen = hiresOffers.length ? hiresOffers[0] : ranked[0];
+      .sort(
+        (left, right) =>
+          (right.result._bit || 0) - (left.result._bit || 0) ||
+          (right.result._sr || 0) - (left.result._sr || 0) ||
+          right.score.totalScore - left.score.totalScore ||
+          left.result.title.length - right.result.title.length ||
+          left.result.artist.length - right.result.artist.length,
+      );
+    const chosen = hiresOffers.length ? hiresOffers[0].result : ranked[0];
 
     const withPrice = await attachQobuzPrice(chosen);
     const { _hires, _bit, _sr, _priceLocaleUnsupported, ...clean } = withPrice;
@@ -1254,4 +1408,21 @@ module.exports = {
   parseQobuzPurchaseModal,
   parseDisplayedPrice,
   qobuzPriceFromAlbum,
+  // Focused transport/cache/parser tests; production callers use the functions above.
+  _test: {
+    requestText,
+    setCached,
+    getCached,
+    dropCacheEntry,
+    responseCache,
+    getTextCacheBytes: () => textCacheBytes,
+    attachBandcampPrice,
+    attachQobuzPrice,
+    releaseIdentity,
+    parseQobuzPageCurrency,
+    MAX_PAGE_CHARS,
+    MAX_CACHE_ENTRIES,
+    MAX_TEXT_CACHE_BYTES,
+    PRICE_ENRICHMENT_DEADLINE_MS,
+  },
 };
