@@ -755,14 +755,25 @@ function parseQobuzPagePrice(html) {
         collected.push({
           price: value,
           currency: typeof offer.priceCurrency === "string" && offer.priceCurrency ? offer.priceCurrency : null,
+          // Measured on a live Qobuz album page (PR #86): offers carry
+          // availability, and the digital download is "OnlineOnly".
+          onlineOnly: typeof offer.availability === "string" && offer.availability.includes("OnlineOnly"),
+          hasAvailability: typeof offer.availability === "string" && offer.availability.length > 0,
         });
       }
     }
   }
   if (!collected.length) return null;
-  // Highest price wins (Hi-Res proxy); ties keep the first offer deterministically.
-  let best = collected[0];
-  for (const o of collected) {
+  // Measured page structure (PR #86): one edition per page, one digital offer.
+  // If a page ever lists several offers, prefer the digital downloads
+  // (OnlineOnly) over physical formats so a vinyl price cannot win; among
+  // digital offers the highest price is the Hi-Res proxy (owner decision).
+  // A page offering only physical formats yields no download price at all.
+  const digital = collected.filter((o) => o.onlineOnly);
+  if (!digital.length && collected.some((o) => o.hasAvailability)) return null;
+  const pool = digital.length ? digital : collected;
+  let best = pool[0];
+  for (const o of pool) {
     if (o.price > best.price) best = o;
   }
   return { price: best.price, currency: best.currency };

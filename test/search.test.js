@@ -625,6 +625,48 @@ describe("price extraction (issue #48)", () => {
       assert.deepStrictEqual(parseQobuzPagePrice(tie), { price: 10, currency: "USD" });
     });
 
+    it("reads the measured live offer shape (OnlineOnly digital download)", () => {
+      // Captured from a live Qobuz hi-res album page (Puscifer — Normal Isn't,
+      // album id wcuzyrlh0dj1i, hires 24-bit/96 kHz per the search API).
+      const html = pageWithLdJson({
+        "@context": "https://schema.org/",
+        "@type": "Product",
+        name: "Normal Isn't",
+        sku: "wcuzyrlh0dj1i",
+        offers: {
+          "@type": "Offer",
+          url: "https://www.qobuz.com/fr-fr/album/normal-isnt-puscifer/wcuzyrlh0dj1i",
+          priceCurrency: "EUR",
+          price: 8.69,
+          itemCondition: "https://schema.org/NewCondition",
+          availability: "https://schema.org/OnlineOnly",
+          seller: { "@type": "Organization", name: "Qobuz" },
+        },
+      });
+      assert.deepStrictEqual(parseQobuzPagePrice(html), { price: 8.69, currency: "EUR" });
+    });
+
+    it("prefers a digital (OnlineOnly) offer over a pricier physical one", () => {
+      const html = pageWithLdJson({
+        "@type": "Product",
+        offers: [
+          { "@type": "Offer", priceCurrency: "EUR", price: 8.69, availability: "https://schema.org/OnlineOnly" },
+          { "@type": "Offer", priceCurrency: "EUR", price: 29.99, availability: "https://schema.org/InStoreOnly" },
+        ],
+      });
+      assert.deepStrictEqual(parseQobuzPagePrice(html), { price: 8.69, currency: "EUR" });
+    });
+
+    it("returns null when the page offers only physical formats", () => {
+      const html = pageWithLdJson({
+        "@type": "Product",
+        offers: [
+          { "@type": "Offer", priceCurrency: "EUR", price: 29.99, availability: "https://schema.org/InStoreOnly" },
+        ],
+      });
+      assert.strictEqual(parseQobuzPagePrice(html), null);
+    });
+
     it("ignores boolean offer prices instead of coercing them to 0 or 1", () => {
       const html = pageWithLdJson({
         "@type": "Product",
