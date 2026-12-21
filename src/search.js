@@ -3,7 +3,7 @@
 const http2 = require("node:http2");
 
 const log = require("./logger").defaultLogger;
-const { DEFAULT_COUNTRY, localeForCountry, normalizeCountry } = require("./qobuz_location");
+const { DEFAULT_COUNTRY, localeForCountry, normalizeCountry, supportsCountry } = require("./qobuz_location");
 
 const HTTP_HEADERS = {
   "User-Agent":
@@ -87,6 +87,10 @@ function setCached(key, value) {
   const bytes = typeof value === "string" ? value.length : 0;
   // A single page larger than the whole text budget is never cached.
   if (isText && bytes > MAX_TEXT_CACHE_BYTES) return;
+  // Replace any existing entry for this key first: its bytes must be
+  // subtracted before the new ones are counted, otherwise overlapping lookups
+  // for the same uncached page inflate textCacheBytes (Copilot review, PR #86).
+  if (responseCache.has(key)) dropCacheEntry(key);
   // Opportunistic sweep: expired entries would otherwise only be removed when
   // the exact same URL is requested again, so one-off URLs accumulate.
   for (const k of [...responseCache.keys()]) {
@@ -234,6 +238,8 @@ async function requestJson(url, options = {}) {
 // exceeded, so an oversized storefront page is never fully buffered in memory.
 async function readTextCapped(resp, maxChars) {
   // Minimal fetch shims (tests) may not expose a readable stream.
+  // Read errors propagate to requestText's retry loop; only the size limit
+  // returns null (Copilot review, PR #86).
   if (!resp.body || typeof resp.body.getReader !== "function") {
     const text = await resp.text();
     return text.length > maxChars ? null : text;
@@ -241,21 +247,17 @@ async function readTextCapped(resp, maxChars) {
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
   let text = "";
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text += decoder.decode(value, { stream: true });
-      if (text.length > maxChars) {
-        await reader.cancel();
-        return null;
-      }
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    text += decoder.decode(value, { stream: true });
+    if (text.length > maxChars) {
+      await reader.cancel().catch(() => {});
+      return null;
     }
-    text += decoder.decode();
-    return text;
-  } catch {
-    return null;
   }
+  text += decoder.decode();
+  return text;
 }
 
 async function requestText(url, options = {}) {
@@ -314,6 +316,10 @@ async function requestText(url, options = {}) {
       lastResult = { ok: false, status: null, error };
     } finally {
       clearTimeout(timer);
+      // Release unread response bodies on the early-return paths (oversized
+      // Content-Length, non-OK status); a no-op once the body was fully read
+      // (Copilot review, PR #86).
+      controller.abort();
     }
 
     if (attempt < MAX_RETRIES) {
@@ -347,6 +353,20 @@ function simplifyTitle(value) {
 // EDITION_MARKERS is case-sensitive, so lowercase first.
 function stripEditionWords(value) {
   return String(value || "").toLowerCase().replace(EDITION_MARKERS, " ");
+}
+
+// Release identity for the Hi-Res preference (Copilot review, PR #86): a
+// parenthetical/bracketed segment that contains an edition marker (remaster,
+// deluxe, ...) describes the same release and is removed; any other segment
+// (e.g. "(Live at Wembley)") identifies a different recording and is kept.
+// EDITION_MARKERS is case-sensitive and global, so test a lowercase copy with
+// a non-global regex built from its source.
+const EDITION_MARKER_TEST = new RegExp(EDITION_MARKERS.source);
+function releaseIdentity(title) {
+  const stripped = String(title || "").replace(/\([^)]*\)|\[[^\]]*\]/g, (seg) =>
+    EDITION_MARKER_TEST.test(seg.toLowerCase()) ? " " : seg,
+  );
+  return normalizeText(stripped);
 }
 
 function getTokens(value) {
@@ -531,10 +551,18 @@ function toBandcampUrl(item) {
     url = `${item.item_url_root.replace(/\/$/, "")}/${String(item.item_url_path).replace(/^\//, "")}`;
   }
   // Only an album page is a usable buy link: falling back to the bare artist root
-  // would store a link that points at no album at all (issue #87). The host must
-  // be Bandcamp's own — the autocomplete payload is an API response, and the
-  // resulting URL is both stored and fetched for the price lookup.
-  return url && /\/album\//.test(url) && isBandcampUrl(url) ? url : null;
+  // would store a link that points at no album at all (issue #87). The scheme is
+  // validated (no javascript:/data: stored-XSS vectors) but the host is NOT
+  // restricted: Bandcamp artists can use custom domains (Copilot review,
+  // PR #86). Server-side price fetching keeps the strict host guard in
+  // attachBandcampPrice, so custom-domain links are stored but not fetched.
+  if (!url || !/\/album\//.test(url)) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
 }
 
 function getQobuzAppIds() {
@@ -595,7 +623,7 @@ function bandcampPriceFromTralbumData(data) {
   else if (typeof current.set_price === "number") price = current.set_price;
 
   return {
-    price: Number.isFinite(price) ? price : null,
+    price: Number.isFinite(price) && price >= 0 ? price : null,
     currency: typeof current.currency === "string" && current.currency ? current.currency : null,
   };
 }
@@ -684,7 +712,7 @@ function qobuzPriceFromAlbum(album) {
   let quality = null;
 
   if (Array.isArray(album.formats) && album.formats.length) {
-    const offers = album.formats.filter((f) => f && Number.isFinite(f.price));
+    const offers = album.formats.filter((f) => f && Number.isFinite(f.price) && f.price >= 0);
     if (offers.length) {
       offers.sort(
         (a, b) =>
@@ -700,14 +728,14 @@ function qobuzPriceFromAlbum(album) {
       displayPrice = typeof best.display_price === "string" && best.display_price ? best.display_price : null;
     }
   }
-  if (price === null && album.hires === true && Number.isFinite(album.hires_price)) {
+  if (price === null && album.hires === true && Number.isFinite(album.hires_price) && album.hires_price >= 0) {
     price = album.hires_price;
     quality = qobuzQualityLabel(album.maximum_bit_depth, album.maximum_sampling_rate);
     // The album-level display_price may describe another tier (e.g. CD), so it
     // must not survive a tier-specific price — the UI formats the number instead.
     displayPrice = null;
   }
-  if (price === null && Number.isFinite(album.price)) {
+  if (price === null && Number.isFinite(album.price) && album.price >= 0) {
     price = album.price;
     quality = qobuzQualityLabel(album.maximum_bit_depth, album.maximum_sampling_rate);
   }
@@ -751,7 +779,7 @@ function parseQobuzPagePrice(html) {
         const value = typeof raw === "number" || (typeof raw === "string" && raw.trim() !== "")
           ? Number(raw)
           : NaN;
-        if (!Number.isFinite(value)) continue;
+        if (!Number.isFinite(value) || value < 0) continue;
         collected.push({
           price: value,
           currency: typeof offer.priceCurrency === "string" && offer.priceCurrency ? offer.priceCurrency : null,
@@ -781,18 +809,56 @@ function parseQobuzPagePrice(html) {
 
 // A result without a price from the search item gets one fetch of its own
 // localized store page (cached). Failure just means no price, never a guess.
-// Parses a displayed price like "€17,79" (measured on Qobuz fi-en) into a
-// number and an ISO currency code. Comma decimals are converted; the currency
-// symbol is mapped when known, otherwise currency is null.
+// Parses a displayed price like "€17,79" or "17,79 €" (measured on Qobuz
+// fi-en) into a number and an ISO currency code (Copilot review, PR #86):
+// thousands separators in both EU ("1.234,56") and US ("1,234.56") styles,
+// prefix and suffix currency symbols. Ambiguous formats (a single separator
+// with exactly three trailing digits) and ambiguous symbols (a bare $ could
+// be USD/CAD/AUD) are rejected instead of storing partial or guessed values.
+// Negative prices are rejected; only unambiguous symbols (€, £) map to a
+// currency, otherwise currency is null.
 function parseDisplayedPrice(text) {
-  const m = String(text || "").match(/([^\d.,]*)(\d+(?:[.,]\d{1,2})?)/);
+  const m = String(text || "").trim().match(/^([^\d.,]*)\s*([\d.,]+)\s*([^\d.,]*)$/);
   if (!m) return null;
-  let num = m[2];
-  if (num.includes(",") && !num.includes(".")) num = num.replace(",", ".");
-  const price = Number(num);
-  if (!Number.isFinite(price)) return null;
-  const currencyMap = { "€": "EUR", "$": "USD", "£": "GBP" };
-  return { price, currency: currencyMap[m[1].trim()] || null };
+  const prefix = m[1].trim();
+  const suffix = m[3].trim();
+  // A minus sign in the affixes means a negative displayed price.
+  if (prefix.includes("-") || suffix.includes("-")) return null;
+  const num = m[2];
+  const hasComma = num.includes(",");
+  const hasDot = num.includes(".");
+  let normalized;
+  if (hasComma && hasDot) {
+    // Both separators: the rightmost one is the decimal separator.
+    const decimalSep = num.lastIndexOf(",") > num.lastIndexOf(".") ? "," : ".";
+    const thousandsSep = decimalSep === "," ? "." : ",";
+    normalized = num.split(thousandsSep).join("").replace(decimalSep, ".");
+  } else if (hasComma || hasDot) {
+    const sep = hasComma ? "," : ".";
+    const parts = num.split(sep);
+    const last = parts[parts.length - 1];
+    if (parts.length === 2 && last.length === 3) {
+      // "1,234" / "1.234": ambiguous (thousands grouping vs. a three-decimal
+      // price in the other locale) — reject rather than guess.
+      return null;
+    }
+    if (parts.length > 2) {
+      // Several separators: thousands grouping ("1,234,567" / "1.234.567").
+      normalized = parts.join("");
+    } else {
+      normalized = parts.join(".");
+    }
+  } else {
+    normalized = num;
+  }
+  const price = Number(normalized);
+  if (!Number.isFinite(price) || price < 0) return null;
+  // Conflicting prefix/suffix symbols are rejected; a bare $ is ambiguous
+  // (USD/CAD/AUD storefronts), so currency stays null rather than guessed.
+  if (prefix && suffix && prefix !== suffix) return null;
+  const currencyMap = { "€": "EUR", "£": "GBP" };
+  const symbol = prefix || suffix;
+  return { price, currency: currencyMap[symbol] || null };
 }
 
 // Parses the Qobuz purchase modal (structure measured from a live page,
@@ -806,19 +872,29 @@ function parseDisplayedPrice(text) {
 function parseQobuzPurchaseModal(html) {
   const doc = String(html || "");
   const offers = [];
+  let hiresLabelSeen = false;
   const inputRe = /<input\b[^>]*\bid="offer-item-(\d+)"[^>]*>/g;
   let m;
   while ((m = inputRe.exec(doc)) !== null) {
     const n = m[1];
     const labelMatch = doc.match(new RegExp(`id="offer-item-${n}-label"[^>]*title="([^"]*)"`));
+    const label = labelMatch ? labelMatch[1] : "";
+    // Copilot review (PR #86): track Hi-Res presence separately from price
+    // parse success — a Hi-Res offer whose price cannot be parsed must not
+    // be substituted with another tier's price.
+    if (/hi-?res/i.test(label)) hiresLabelSeen = true;
     const priceMatch = doc.match(new RegExp(`id="offer-item-${n}-price"[\\s\\S]{0,800}?font-bold text-primary">\\s*([^<]+?)\\s*<`));
     if (!priceMatch) continue;
     const parsed = parseDisplayedPrice(priceMatch[1]);
     if (!parsed) continue;
-    offers.push({ label: labelMatch ? labelMatch[1] : "", price: parsed.price, currency: parsed.currency });
+    offers.push({ label, hires: /hi-?res/i.test(label), price: parsed.price, currency: parsed.currency });
   }
+  const hires = offers.filter((o) => o.hires);
+  // A Hi-Res offer exists but none of its prices parsed: omit the price
+  // rather than mislabel another tier's price as Hi-Res (Copilot review,
+  // PR #86). Negative prices are already rejected by parseDisplayedPrice.
+  if (hiresLabelSeen && !hires.length) return null;
   if (!offers.length) return null;
-  const hires = offers.filter((o) => /hi-?res/i.test(o.label));
   const pool = hires.length ? hires : offers;
   let best = pool[0];
   for (const o of pool) {
@@ -847,7 +923,7 @@ async function attachQobuzPrice(result) {
   // The URL comes from the Qobuz payload: only fetch Qobuz's own storefront pages.
   if (!result || !isQobuzUrl(result.url)) return result;
   const next = { ...result };
-  if (next.price === undefined) {
+  if (next.price === undefined && !result._priceLocaleUnsupported) {
     // Owner decision (PR #86): show the LIST price. The purchase modal carries
     // per-quality list prices with labels; the page JSON-LD can carry the
     // Sublime subscriber price instead, so the modal is tried first and the
@@ -1018,6 +1094,12 @@ async function searchQobuz(artist, title, country = DEFAULT_COUNTRY) {
             country,
           ),
         };
+        // Copilot review (PR #86): localeForCountry falls back to fi-en for
+        // unmapped countries (e.g. NZ) — mark the result so attachQobuzPrice
+        // omits the page-fetched price instead of storing a wrong-locale
+        // storefront price. A price carried by the search item itself is in
+        // the requested country's storefront and stays valid.
+        if (!supportsCountry(country)) result._priceLocaleUnsupported = true;
         // Price straight from the search item when the payload carries one;
         // attachQobuzPrice below reads it off the store page otherwise.
         const info = qobuzPriceFromAlbum(item);
@@ -1038,13 +1120,17 @@ async function searchQobuz(artist, title, country = DEFAULT_COUNTRY) {
     const credible = mapped
       .map((result) => ({ result, score: scoreResult(result, artist, title) }))
       .filter(({ score }) => score.titleScore > 0 && score.artistScore > 0 && score.totalScore >= MIN_MATCH_SCORE);
-    // The Hi-Res preference applies only within the best match's release: a
-    // hires entry must tie the top match on both title and artist scores, so
-    // a companion release or a different (partially matching) artist cannot
-    // jump ahead of a better match (Copilot review thread, PR #86).
+    // The Hi-Res preference applies only within the best match's release and
+    // artist: release identity is compared explicitly (an edition-marker
+    // parenthetical like "(2017 Remaster)" is the same release, any other
+    // parenthetical like "(Live at Wembley)" is a different recording) and
+    // the artist score must tie, so a companion release, a live recording or
+    // a different (partially matching) artist cannot jump ahead of a better
+    // match (Copilot review thread, PR #86).
     const topScore = scoreResult(ranked[0], artist, title);
+    const topIdentity = releaseIdentity(ranked[0].title);
     const hiresOffers = credible
-      .filter(({ result, score }) => result._hires && score.titleScore === topScore.titleScore && score.artistScore === topScore.artistScore)
+      .filter(({ result, score }) => result._hires && releaseIdentity(result.title) === topIdentity && score.artistScore === topScore.artistScore)
       .map(({ result }) => result);
     hiresOffers.sort(
       (a, b) => (b._bit || 0) - (a._bit || 0) || (b._sr || 0) - (a._sr || 0),
@@ -1052,7 +1138,7 @@ async function searchQobuz(artist, title, country = DEFAULT_COUNTRY) {
     const chosen = hiresOffers.length ? hiresOffers[0] : ranked[0];
 
     const withPrice = await attachQobuzPrice(chosen);
-    const { _hires, _bit, _sr, ...clean } = withPrice;
+    const { _hires, _bit, _sr, _priceLocaleUnsupported, ...clean } = withPrice;
     return [clean];
   }
 

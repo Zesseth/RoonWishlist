@@ -1201,7 +1201,7 @@
         // Store-provided price only: the store's own formatted string when we
         // have it, otherwise the numeric price in its currency. No price field,
         // no price shown — never an estimate.
-        const priceText = typeof r.price === "number" && Number.isFinite(r.price)
+        const priceText = typeof r.price === "number" && Number.isFinite(r.price) && r.price >= 0
           ? (r.displayPrice || formatPrice(r.price, r.currency))
           : "";
         left.innerHTML =

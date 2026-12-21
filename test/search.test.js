@@ -197,20 +197,15 @@ describe("toBandcampUrl (issue #87)", () => {
     assert.strictEqual(toBandcampUrl(null), null);
   });
 
-  it("returns null for an album URL on a foreign host — the payload is an API response and the URL gets fetched for the price", () => {
+  it("allows custom-domain album links over http(s) — only the scheme and album path are validated (Copilot review, PR #86)", () => {
+    // Bandcamp artists can use custom domains; the stored link is not fetched
+    // server-side unless the host is Bandcamp's own (attachBandcampPrice guard).
     assert.strictEqual(
       toBandcampUrl({
-        item_url_root: "https://evil.example.com",
+        item_url_root: "https://artist-example.com",
         item_url_path: "/album/something",
       }),
-      null,
-    );
-    assert.strictEqual(
-      toBandcampUrl({
-        item_url_root: "https://bandcamp.com.evil.example.com",
-        item_url_path: "/album/something",
-      }),
-      null,
+      "https://artist-example.com/album/something",
     );
     assert.strictEqual(
       toBandcampUrl({
@@ -218,6 +213,21 @@ describe("toBandcampUrl (issue #87)", () => {
         item_url_path: "/album/machinae-supremacy",
       }),
       "https://machinaesupremacy.bandcamp.com/album/machinae-supremacy",
+    );
+    // Non-album paths and non-http(s) schemes are still rejected.
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "https://artist-example.com",
+        item_url_path: "/merch",
+      }),
+      null,
+    );
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "javascript://artist-example.com",
+        item_url_path: "/album/something",
+      }),
+      null,
     );
   });
 
@@ -482,6 +492,13 @@ describe("price extraction (issue #48)", () => {
       assert.strictEqual(parsed.price, 0);
     });
 
+    it("rejects a negative price instead of storing it (Copilot review, PR #86)", () => {
+      const parsed = parseBandcampTralbum(
+        tralbumHtml({ current: { type: "album", is_set_price: true, set_price: -5, currency: "EUR" } }),
+      );
+      assert.strictEqual(parsed.price, null);
+    });
+
     it("falls back to the ld+json priceCurrency when data-tralbum has none", () => {
       const html =
         tralbumHtml({ current: { type: "album", is_set_price: true, set_price: 8 } }) +
@@ -551,6 +568,18 @@ describe("price extraction (issue #48)", () => {
     it("returns null when the payload carries no price at all", () => {
       assert.strictEqual(qobuzPriceFromAlbum({ title: "X", hires: true }), null);
       assert.strictEqual(qobuzPriceFromAlbum(null), null);
+    });
+
+    it("rejects negative prices in every field (Copilot review, PR #86)", () => {
+      assert.strictEqual(qobuzPriceFromAlbum({ price: -5 }), null);
+      assert.strictEqual(qobuzPriceFromAlbum({ hires: true, hires_price: -5 }), null);
+      const info = qobuzPriceFromAlbum({
+        formats: [
+          { price: -3, maximum_bit_depth: 24, maximum_sampling_rate: 192 },
+          { price: 9.99, maximum_bit_depth: 16, maximum_sampling_rate: 44.1 },
+        ],
+      });
+      assert.strictEqual(info.price, 9.99);
     });
   });
 
@@ -669,6 +698,22 @@ describe("price extraction (issue #48)", () => {
       assert.strictEqual(parseQobuzPagePrice(html), null);
     });
 
+    it("rejects negative offer prices (Copilot review, PR #86)", () => {
+      const html = pageWithLdJson({
+        "@type": "Product",
+        offers: [
+          { "@type": "Offer", priceCurrency: "EUR", price: -5 },
+          { "@type": "Offer", priceCurrency: "EUR", price: 20.49 },
+        ],
+      });
+      assert.deepStrictEqual(parseQobuzPagePrice(html), { price: 20.49, currency: "EUR" });
+      const allNegative = pageWithLdJson({
+        "@type": "Product",
+        offers: [{ "@type": "Offer", priceCurrency: "EUR", price: -5 }],
+      });
+      assert.strictEqual(parseQobuzPagePrice(allNegative), null);
+    });
+
     it("ignores boolean offer prices instead of coercing them to 0 or 1", () => {
       const html = pageWithLdJson({
         "@type": "Product",
@@ -741,11 +786,33 @@ ${o.price}
       assert.strictEqual(parseQobuzPurchaseModal("<html><body>no modal</body></html>"), null);
     });
 
+    it("omits the price when a Hi-Res offer exists but its price cannot be parsed (Copilot review, PR #86)", () => {
+      const html = modalHtml([
+        { label: "Hi-Res 48 kHz", price: "€abc" },
+        { label: "CD Quality", price: "€15,49" },
+      ]);
+      assert.strictEqual(parseQobuzPurchaseModal(html), null);
+    });
+
     it("parses displayed prices with comma decimals and currency symbols", () => {
       assert.deepStrictEqual(parseDisplayedPrice("€17,79"), { price: 17.79, currency: "EUR" });
       assert.deepStrictEqual(parseDisplayedPrice("€8,69"), { price: 8.69, currency: "EUR" });
       assert.deepStrictEqual(parseDisplayedPrice("17.79"), { price: 17.79, currency: null });
       assert.strictEqual(parseDisplayedPrice("no price"), null);
+    });
+
+    it("handles thousands separators and suffix symbols, rejects ambiguous input (Copilot review, PR #86)", () => {
+      assert.deepStrictEqual(parseDisplayedPrice("€1.234,56"), { price: 1234.56, currency: "EUR" });
+      assert.deepStrictEqual(parseDisplayedPrice("€1,234.56"), { price: 1234.56, currency: "EUR" });
+      assert.deepStrictEqual(parseDisplayedPrice("17,79 €"), { price: 17.79, currency: "EUR" });
+      // A bare $ is ambiguous (USD/CAD/AUD) — price kept, currency null.
+      assert.deepStrictEqual(parseDisplayedPrice("$10.00"), { price: 10, currency: null });
+      // A single separator with exactly three trailing digits is ambiguous.
+      assert.strictEqual(parseDisplayedPrice("1,234"), null);
+      assert.strictEqual(parseDisplayedPrice("1.234"), null);
+      // Negative displayed prices are rejected.
+      assert.strictEqual(parseDisplayedPrice("-€5"), null);
+      assert.strictEqual(parseDisplayedPrice("€5-"), null);
     });
   });
 
@@ -1150,6 +1217,125 @@ ${o.price}
         const results = await searchQobuz("Fallback Band", "Fallback Album", "FI");
         assert.strictEqual(results.length, 1);
         assert.strictEqual(results[0].price, 11.89, "the JSON-LD fallback price must be used when the modal fails");
+      } finally {
+        restore();
+      }
+    });
+
+    it("searchQobuz does not let a Hi-Res live recording replace the studio edition (Copilot review, PR #86)", async () => {
+      // Unique artist/title pair: the module-level response cache persists
+      // across tests in this file, so reusing another test's query would
+      // return its cached search response.
+      const restore = stubFetch((url) => {
+        if (url.includes("api.json")) {
+          return jsonResponse({
+            albums: {
+              items: [
+                {
+                  title: "Studio Album",
+                  artist: { name: "Identity Band" },
+                  url: "/fi-en/album/studio-album/111",
+                  purchasable: true,
+                  hires: false,
+                  maximum_bit_depth: 16,
+                  maximum_sampling_rate: 44.1,
+                },
+                {
+                  title: "Studio Album (Live at Wembley)",
+                  artist: { name: "Identity Band" },
+                  url: "/fi-en/album/studio-album-live/222",
+                  purchasable: true,
+                  hires: true,
+                  maximum_bit_depth: 24,
+                  maximum_sampling_rate: 96,
+                },
+              ],
+            },
+          });
+        }
+        return textResponse("<html><body>no price data</body></html>");
+      });
+      try {
+        // Both titles simplify to the query, so the old titleScore tie let the
+        // Hi-Res live recording win; release identity must exclude it.
+        const results = await searchQobuz("Identity Band", "Studio Album (Deluxe)", "FI");
+        assert.strictEqual(results.length, 1);
+        assert.ok(results[0].url.includes("111"), "the studio edition must win over a Hi-Res live recording");
+      } finally {
+        restore();
+      }
+    });
+
+    it("searchQobuz still prefers a Hi-Res remaster of the same release on a plain query (Copilot review, PR #86)", async () => {
+      const restore = stubFetch((url) => {
+        if (url.includes("api.json")) {
+          return jsonResponse({
+            albums: {
+              items: [
+                {
+                  title: "Plain Album",
+                  artist: { name: "Remaster Band" },
+                  url: "/fi-en/album/plain-album/111",
+                  purchasable: true,
+                  hires: false,
+                  maximum_bit_depth: 16,
+                  maximum_sampling_rate: 44.1,
+                },
+                {
+                  title: "Plain Album (2017 Remaster)",
+                  artist: { name: "Remaster Band" },
+                  url: "/fi-en/album/plain-album-remaster/222",
+                  purchasable: true,
+                  hires: true,
+                  maximum_bit_depth: 24,
+                  maximum_sampling_rate: 192,
+                },
+              ],
+            },
+          });
+        }
+        return textResponse("<html><body>no price data</body></html>");
+      });
+      try {
+        const results = await searchQobuz("Remaster Band", "Plain Album", "FI");
+        assert.strictEqual(results.length, 1);
+        assert.ok(results[0].url.includes("222"), "a Hi-Res remaster of the same release remains eligible");
+      } finally {
+        restore();
+      }
+    });
+
+    it("searchQobuz omits the page-fetched price for countries without a storefront locale (Copilot review, PR #86)", async () => {
+      const restore = stubFetch((url) => {
+        if (url.includes("api.json")) {
+          return jsonResponse({
+            albums: {
+              items: [
+                {
+                  title: "NZ Album",
+                  artist: { name: "NZ Band" },
+                  url: "/fi-en/album/nz-album/777",
+                  purchasable: true,
+                  hires: true,
+                  maximum_bit_depth: 24,
+                  maximum_sampling_rate: 96,
+                },
+              ],
+            },
+          });
+        }
+        if (url.includes("/v4/ajax/purchase-modal/")) {
+          return textResponse(modalHtml([{ label: "Hi-Res 48 kHz", price: "€17,79" }]));
+        }
+        return textResponse(
+          '<script type="application/ld+json">{"@type":"Product","offers":{"priceCurrency":"EUR","price":20.49}}</script>',
+        );
+      });
+      try {
+        const results = await searchQobuz("NZ Band", "NZ Album", "NZ");
+        assert.strictEqual(results.length, 1);
+        assert.strictEqual(results[0].price, undefined, "no wrong-locale storefront price for unsupported countries");
+        assert.strictEqual(results[0]._priceLocaleUnsupported, undefined, "helper fields must be stripped from results");
       } finally {
         restore();
       }
