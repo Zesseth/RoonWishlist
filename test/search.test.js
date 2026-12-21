@@ -566,7 +566,7 @@ describe("price extraction (issue #48)", () => {
       assert.deepStrictEqual(parseQobuzPagePrice(html), { price: 20.49, currency: "EUR" });
     });
 
-    it("returns null when several offers conflict — no guessing which tier a price belongs to", () => {
+    it("takes the highest price as the Hi-Res tier proxy, paired with its own currency (owner decision)", () => {
       const html = pageWithLdJson({
         "@type": "Product",
         offers: [
@@ -574,7 +574,7 @@ describe("price extraction (issue #48)", () => {
           { "@type": "Offer", priceCurrency: "EUR", price: 17.99 },
         ],
       });
-      assert.strictEqual(parseQobuzPagePrice(html), null);
+      assert.deepStrictEqual(parseQobuzPagePrice(html), { price: 17.99, currency: "EUR" });
     });
 
     it("keeps the price when several offers agree on it", () => {
@@ -605,15 +605,24 @@ describe("price extraction (issue #48)", () => {
       assert.strictEqual(parseQobuzPagePrice(allNull), null);
     });
 
-    it("returns null when offers agree on price but conflict on currency", () => {
+    it("pairs the price with its own offer's currency instead of mixing offers", () => {
       const html = pageWithLdJson({
+        "@type": "Product",
+        offers: [
+          { "@type": "Offer", priceCurrency: "USD", price: 10 },
+          { "@type": "Offer", priceCurrency: "EUR", price: 20 },
+        ],
+      });
+      assert.deepStrictEqual(parseQobuzPagePrice(html), { price: 20, currency: "EUR" });
+      // Equal prices in different currencies: the first offer wins the tie deterministically.
+      const tie = pageWithLdJson({
         "@type": "Product",
         offers: [
           { "@type": "Offer", priceCurrency: "USD", price: 10 },
           { "@type": "Offer", priceCurrency: "EUR", price: 10 },
         ],
       });
-      assert.strictEqual(parseQobuzPagePrice(html), null);
+      assert.deepStrictEqual(parseQobuzPagePrice(tie), { price: 10, currency: "USD" });
     });
 
     it("ignores boolean offer prices instead of coercing them to 0 or 1", () => {

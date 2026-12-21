@@ -719,15 +719,16 @@ function qobuzPriceFromAlbum(album) {
 // items nor album/get have price fields), but the localized storefront page embeds
 // the album's listed price as schema.org JSON-LD: a Product/MusicAlbum entry whose
 // offers carry price (number) and priceCurrency — in the currency of the storefront
-// in the URL's locale, i.e. the configured country (fi-en -> EUR). When several
-// offers are present they must all agree on the price: conflicting offers cannot
-// be attributed to a quality tier without guessing (a deluxe or vinyl offer is not
-// necessarily the Hi-Res one), so no price is attached at all — strict never-guess
-// (owner decision from the PR #86 review).
+// in the URL's locale, i.e. the configured country (fi-en -> EUR). Owner decision
+// (PR #86 review follow-up): show the Hi-Res tier's price — on Qobuz the Hi-Res
+// download is the most expensive offer, so the highest price is used as its proxy,
+// paired with its own currency. When no Hi-Res edition exists, the remaining
+// offers are the regular edition's prices and the highest of those is shown.
+// Caveat: a deluxe/vinyl offer on the same page would also win — if that appears
+// in live testing, refine with real page data.
 function parseQobuzPagePrice(html) {
   const blocks = String(html || "").match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g) || [];
-  const prices = [];
-  const currencies = new Set();
+  const collected = [];
   for (const block of blocks) {
     const inner = block
       .replace(/^<script type="application\/ld\+json">/, "")
@@ -751,19 +752,20 @@ function parseQobuzPagePrice(html) {
           ? Number(raw)
           : NaN;
         if (!Number.isFinite(value)) continue;
-        prices.push(value);
-        if (typeof offer.priceCurrency === "string" && offer.priceCurrency) {
-          currencies.add(offer.priceCurrency);
-        }
+        collected.push({
+          price: value,
+          currency: typeof offer.priceCurrency === "string" && offer.priceCurrency ? offer.priceCurrency : null,
+        });
       }
     }
   }
-  // Never guess: one price (or several identical ones in a single currency) is
-  // the store's own number; conflicting prices or currencies get no price at all.
-  if (!prices.length) return null;
-  if (prices.some((p) => p !== prices[0])) return null;
-  if (currencies.size > 1) return null;
-  return { price: prices[0], currency: currencies.size === 1 ? [...currencies][0] : null };
+  if (!collected.length) return null;
+  // Highest price wins (Hi-Res proxy); ties keep the first offer deterministically.
+  let best = collected[0];
+  for (const o of collected) {
+    if (o.price > best.price) best = o;
+  }
+  return { price: best.price, currency: best.currency };
 }
 
 // A result without a price from the search item gets one fetch of its own
