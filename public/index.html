@@ -1151,7 +1151,12 @@
         sel.addEventListener("change", () => {
           setSortPref(listId, sel.value);
           if (listId === "low-quality") loadLowQualityWishlist();
-          else loadRoonTagWishlist();
+          else {
+            // The owned-lossless section shares the "wishlist" prefs, so it must
+            // re-render on change too — not only on the next 30 s loadWishlist poll.
+            loadRoonTagWishlist();
+            loadOwnedLossless();
+          }
         });
       }
     }
@@ -1181,14 +1186,20 @@
         sel.addEventListener("change", () => {
           setFilterPref(listId, sel.value);
           if (listId === "low-quality") loadLowQualityWishlist();
-          else loadRoonTagWishlist();
+          else {
+            // The owned-lossless section shares the "wishlist" prefs, so it must
+            // re-render on change too — not only on the next 30 s loadWishlist poll.
+            loadRoonTagWishlist();
+            loadOwnedLossless();
+          }
         });
       }
     }
     // Streaming-availability filter (issue #83): the streaming check flags
     // entries that disappeared from every checked catalogue (issue #34), so
-    // "gone" keeps only those. Owned-lossless entries are never flagged, so
-    // they simply disappear from the filtered view.
+    // "gone" keeps only those. The check iterates every wishlist entry
+    // (src/streaming_availability.js), so owned-lossless entries can be flagged
+    // too — the filter applies to them like to any other entry.
     function filterWishlistItems(items, pref) {
       if (pref !== "gone") return items;
       return items.filter((a) => a.streamUnavailable === true);
