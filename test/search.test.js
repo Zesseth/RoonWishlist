@@ -213,6 +213,23 @@ describe("toBandcampUrl (issue #87)", () => {
       "https://machinaesupremacy.bandcamp.com/album/machinae-supremacy",
     );
   });
+
+  it("returns null for a non-http(s) scheme even on a matching host (javascript://bandcamp.com parses with that hostname)", () => {
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "javascript://bandcamp.com",
+        item_url_path: "/album/something",
+      }),
+      null,
+    );
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "ftp://bandcamp.com",
+        item_url_path: "/album/something",
+      }),
+      null,
+    );
+  });
 });
 
 describe("search module", () => {
