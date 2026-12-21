@@ -36,7 +36,14 @@ const MIN_MATCH_SCORE = 240;
 const EDITION_MARKERS =
   /\b(?:deluxe|edition|expanded|remaster(?:ed)?|anniversary|bonus|version|mono|stereo|explicit)\b/g;
 
+// Cache caps (quiet neighbour, --max-old-space-size=128): expired entries are
+// swept on every write, the entry count is capped, and storefront HTML pages
+// (cache keys prefixed "text ") additionally share a byte budget, so a nightly
+// refresh over many albums cannot grow the heap without bound.
+const MAX_CACHE_ENTRIES = 500;
+const MAX_TEXT_CACHE_BYTES = 8 * 1024 * 1024;
 const responseCache = new Map();
+let textCacheBytes = 0;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -54,21 +61,45 @@ function buildUrl(url, params) {
   return next.toString();
 }
 
+function isTextCacheKey(key) {
+  return key.startsWith("text ");
+}
+
+function dropCacheEntry(key) {
+  const entry = responseCache.get(key);
+  if (entry && isTextCacheKey(key)) textCacheBytes -= entry.bytes || 0;
+  responseCache.delete(key);
+}
+
 function getCached(key) {
   const cached = responseCache.get(key);
   if (!cached) return null;
   if (cached.expiresAt <= Date.now()) {
-    responseCache.delete(key);
+    dropCacheEntry(key);
     return null;
   }
   return cached.value;
 }
 
 function setCached(key, value) {
-  responseCache.set(key, {
-    value,
-    expiresAt: Date.now() + CACHE_TTL_MS,
-  });
+  const now = Date.now();
+  const isText = isTextCacheKey(key);
+  const bytes = typeof value === "string" ? value.length : 0;
+  // A single page larger than the whole text budget is never cached.
+  if (isText && bytes > MAX_TEXT_CACHE_BYTES) return;
+  // Opportunistic sweep: expired entries would otherwise only be removed when
+  // the exact same URL is requested again, so one-off URLs accumulate.
+  for (const k of [...responseCache.keys()]) {
+    if (responseCache.get(k).expiresAt <= now) dropCacheEntry(k);
+  }
+  // Evict oldest entries (Map keeps insertion order) until the caps hold.
+  while (responseCache.size >= MAX_CACHE_ENTRIES || (isText && textCacheBytes + bytes > MAX_TEXT_CACHE_BYTES)) {
+    const oldest = responseCache.keys().next().value;
+    if (oldest === undefined) break;
+    dropCacheEntry(oldest);
+  }
+  if (isText) textCacheBytes += bytes;
+  responseCache.set(key, { value, expiresAt: now + CACHE_TTL_MS, bytes });
 }
 
 // Single attempt over Node's built-in fetch (undici, HTTP/1.1).
@@ -199,6 +230,34 @@ async function requestJson(url, options = {}) {
 // Fetch-only (HTTP/1.1): the Bandcamp edge may answer those with a bot-challenge
 // page, which the price parsers simply fail to read — graceful no-price. The cache
 // key is prefixed so text entries never collide with requestJson's parsed data.
+// Reads a response body as text but stops (and cancels) as soon as maxChars is
+// exceeded, so an oversized storefront page is never fully buffered in memory.
+async function readTextCapped(resp, maxChars) {
+  // Minimal fetch shims (tests) may not expose a readable stream.
+  if (!resp.body || typeof resp.body.getReader !== "function") {
+    const text = await resp.text();
+    return text.length > maxChars ? null : text;
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+      if (text.length > maxChars) {
+        await reader.cancel();
+        return null;
+      }
+    }
+    text += decoder.decode();
+    return text;
+  } catch {
+    return null;
+  }
+}
+
 async function requestText(url, options = {}) {
   const method = options.method || "GET";
   const finalUrl = buildUrl(url, options.params);
@@ -224,11 +283,18 @@ async function requestText(url, options = {}) {
       });
 
       if (resp.ok) {
-        const text = await resp.text();
-        // Storefront pages are parsed, not displayed, and the body is cached: a
-        // pathologically large answer is treated as a failure instead of being
-        // stored and scanned (2 MB is well above any real album page).
-        if (text.length > MAX_PAGE_CHARS) {
+        // Refuse oversized pages before buffering them: the content-length
+        // header catches most cases up front and the capped reader stops as
+        // soon as the limit is exceeded (chunked answers included). 2 MB is
+        // well above any real album page.
+        const declared = resp.headers && typeof resp.headers.get === "function"
+          ? Number(resp.headers.get("content-length") || 0)
+          : 0;
+        if (declared > MAX_PAGE_CHARS) {
+          return { ok: false, status: resp.status, error: new Error("page too large") };
+        }
+        const text = await readTextCapped(resp, MAX_PAGE_CHARS);
+        if (text === null) {
           return { ok: false, status: resp.status, error: new Error("page too large") };
         }
         setCached(cacheKey, text);
@@ -570,7 +636,16 @@ async function attachBandcampPrice(result) {
   }
 
   if (result._albumId && result._bandId) {
-    const params = { band_id: result._bandId, album_id: result._albumId };
+    // Public clients call tralbum_details with band_id + tralbum_id +
+    // tralbum_type=a; send both id spellings (the endpoint ignores unknown
+    // params) until the exact shape is verified live from the home server —
+    // this environment only receives Bandcamp's bot-challenge page.
+    const params = {
+      band_id: result._bandId,
+      album_id: result._albumId,
+      tralbum_id: result._albumId,
+      tralbum_type: "a",
+    };
     // Same edge as the autocomplete API: HTTP/2 first, plain fetch as fallback.
     let api = await requestJson(BANDCAMP_MOBILE_API_URL, { params, h2: true, retries: 4, backoffMs: 400 });
     if (!api.ok) {
@@ -875,11 +950,17 @@ async function searchQobuz(artist, title, country = DEFAULT_COUNTRY) {
     // Qobuz lists each quality as its own purchasable album entry. When several
     // editions match, the Hi-Res one wins — both for the link and the price —
     // because that is the download this wishlist exists to buy (issue #48).
-    const credible = mapped.filter((result) => {
-      const score = scoreResult(result, artist, title);
-      return score.titleScore > 0 && score.artistScore > 0 && score.totalScore >= MIN_MATCH_SCORE;
-    });
-    const hiresOffers = credible.filter((result) => result._hires);
+    const credible = mapped
+      .map((result) => ({ result, score: scoreResult(result, artist, title) }))
+      .filter(({ score }) => score.titleScore > 0 && score.artistScore > 0 && score.totalScore >= MIN_MATCH_SCORE);
+    // The Hi-Res preference applies only within the best match's release: a
+    // hires entry must tie the top match on both title and artist scores, so
+    // a companion release or a different (partially matching) artist cannot
+    // jump ahead of a better match (Copilot review thread, PR #86).
+    const topScore = scoreResult(ranked[0], artist, title);
+    const hiresOffers = credible
+      .filter(({ result, score }) => result._hires && score.titleScore === topScore.titleScore && score.artistScore === topScore.artistScore)
+      .map(({ result }) => result);
     hiresOffers.sort(
       (a, b) => (b._bit || 0) - (a._bit || 0) || (b._sr || 0) - (a._sr || 0),
     );

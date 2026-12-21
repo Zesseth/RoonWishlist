@@ -763,8 +763,8 @@ describe("price extraction (issue #48)", () => {
         assert.strictEqual(results[0].currency, "EUR");
         assert.strictEqual(results[0]._albumId, undefined, "helper id fields must be stripped from results");
         assert.ok(
-          seen.some((u) => u.includes("api/mobile/24/tralbum_details") && u.includes("album_id=555") && u.includes("band_id=777")),
-          "the mobile API must be called with the autocomplete item's ids",
+          seen.some((u) => u.includes("api/mobile/24/tralbum_details") && u.includes("album_id=555") && u.includes("band_id=777") && u.includes("tralbum_id=555") && u.includes("tralbum_type=a")),
+          "the mobile API must be called with the autocomplete item's ids (both id spellings until verified live)",
         );
       } finally {
         restore();
@@ -893,6 +893,50 @@ describe("price extraction (issue #48)", () => {
         assert.ok(results[0].url.includes("222"), "the Hi-Res edition's link should win");
         assert.strictEqual(results[0].price, 24.99, "the price must be the Hi-Res one");
         assert.strictEqual(results[0].quality, "24-bit/192 kHz");
+      } finally {
+        restore();
+      }
+    });
+
+    it("searchQobuz does not let a Hi-Res entry by a different artist beat the best match", async () => {
+      // Unique artist/title pair: the module-level response cache persists
+      // across tests in this file, so reusing another test's query would
+      // return its cached search response.
+      const restore = stubFetch((url) => {
+        if (url.includes("api.json")) {
+          return jsonResponse({
+            albums: {
+              items: [
+                {
+                  title: "Tribute Clash Album",
+                  artist: { name: "Price Band" },
+                  url: "/fi-en/album/tribute-clash/111",
+                  purchasable: true,
+                  hires: false,
+                  maximum_bit_depth: 16,
+                  maximum_sampling_rate: 44.1,
+                },
+                {
+                  title: "Tribute Clash Album",
+                  artist: { name: "Price Band Tribute" },
+                  url: "/fi-en/album/tribute-clash-tribute/222",
+                  purchasable: true,
+                  hires: true,
+                  maximum_bit_depth: 24,
+                  maximum_sampling_rate: 96,
+                },
+              ],
+            },
+          });
+        }
+        return textResponse(
+          '<script type="application/ld+json">{"@type":"Product","offers":{"priceCurrency":"EUR","price":20.49}}</script>',
+        );
+      });
+      try {
+        const results = await searchQobuz("Price Band", "Tribute Clash Album", "FI");
+        assert.strictEqual(results.length, 1);
+        assert.ok(results[0].url.includes("111"), "the best-matching artist's release should win over a hires tribute entry");
       } finally {
         restore();
       }
