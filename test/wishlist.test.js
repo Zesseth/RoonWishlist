@@ -169,7 +169,7 @@ describe("wishlist module", () => {
       assert.strictEqual(links[2].price, undefined);
     });
 
-    it("should drop null and blank prices instead of coercing them to 0 (Number(null) === 0)", () => {
+    it("should drop null, blank and currency-less prices instead of coercing them", () => {
       const buyLinks = [
         { store: "Bandcamp", url: "https://x.bandcamp.com/album/null", price: null },
         { store: "Bandcamp", url: "https://x.bandcamp.com/album/empty", price: "" },
@@ -182,7 +182,43 @@ describe("wishlist module", () => {
       assert.strictEqual(links[0].price, undefined);
       assert.strictEqual(links[1].price, undefined);
       assert.strictEqual(links[2].price, undefined);
-      assert.strictEqual(links[3].price, 13.99);
+      assert.strictEqual(links[3].price, undefined);
+      assert.strictEqual(links[3].currency, undefined);
+    });
+
+    it("should preserve a minimum-price flag and a formatted price without a numeric amount", () => {
+      const buyLinks = [
+        {
+          store: "Bandcamp",
+          url: "https://x.bandcamp.com/album/minimum",
+          price: "7.00",
+          currency: "eur",
+          priceMinimum: true,
+        },
+        {
+          store: "Bandcamp",
+          url: "https://x.bandcamp.com/album/formatted",
+          price: 13.99,
+          displayPrice: "13,99 €",
+          priceMinimum: true,
+        },
+        {
+          store: "Bandcamp",
+          url: "https://x.bandcamp.com/album/fixed",
+          price: 7,
+          currency: "EUR",
+          priceMinimum: false,
+        },
+      ];
+      wishlist.add({ artist: "Test Artist", title: "Test Album", buyLinks });
+      const links = wishlist.getAll()[0].buyLinks;
+      assert.strictEqual(links[0].price, 7);
+      assert.strictEqual(links[0].currency, "EUR");
+      assert.strictEqual(links[0].priceMinimum, true);
+      assert.strictEqual(links[1].price, undefined, "a bare numeric amount is not stored without currency");
+      assert.strictEqual(links[1].displayPrice, "13,99 €");
+      assert.strictEqual(links[1].priceMinimum, true);
+      assert.strictEqual(links[2].priceMinimum, undefined);
     });
 
     it("should drop boolean prices instead of coercing them to 0 or 1", () => {

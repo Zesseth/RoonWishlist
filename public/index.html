@@ -1175,14 +1175,26 @@
     }
 
     function formatPrice(price, currency) {
-      if (currency) {
-        try {
-          return new Intl.NumberFormat(undefined, { style: "currency", currency: currency }).format(price);
-        } catch {
-          // Unknown currency code: fall through to the plain number.
-        }
+      const code = String(currency || "").trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(code) || typeof price !== "number" || !Number.isFinite(price) || price < 0) {
+        return "";
       }
-      return price.toFixed(2);
+      try {
+        return new Intl.NumberFormat(undefined, { style: "currency", currency: code }).format(price);
+      } catch {
+        // Unknown currency code: show no amount rather than an ambiguous number.
+        return "";
+      }
+    }
+
+    function storePriceText(r) {
+      if (!r) return "";
+      const displayPrice = typeof r.displayPrice === "string" ? r.displayPrice.trim() : "";
+      const text = displayPrice || (typeof r.price === "number" && Number.isFinite(r.price) && r.price >= 0
+        ? formatPrice(r.price, r.currency)
+        : "");
+      if (!text) return "";
+      return (r.priceMinimum === true ? "from " : "") + text;
     }
 
     // Stored links are validated on write (src/wishlist.js), but wishlist.json can
@@ -1199,11 +1211,9 @@
         const left = document.createElement("div");
         left.style.minWidth = "0";
         // Store-provided price only: the store's own formatted string when we
-        // have it, otherwise the numeric price in its currency. No price field,
-        // no price shown — never an estimate.
-        const priceText = typeof r.price === "number" && Number.isFinite(r.price) && r.price >= 0
-          ? (r.displayPrice || formatPrice(r.price, r.currency))
-          : "";
+        // have it, otherwise the numeric price in a known currency. No verified
+        // price or currency means no amount — never an estimate or a bare number.
+        const priceText = storePriceText(r);
         left.innerHTML =
           '<span class="store">' + esc(r.store) + '</span>' +
           '<a href="' + esc(safeUrl(r.url)) + '" target="_blank" rel="noopener">' +

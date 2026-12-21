@@ -473,6 +473,7 @@ describe("releaseIdentity recording qualifiers (PR #86)", () => {
       "(Instrumental Edition)",
       "(Demo Version)",
       "(Orchestral Version)",
+      "(2020 Remix Edition)",
       "[Live Version]",
     ]) {
       assert.notStrictEqual(searchTestInternals.releaseIdentity(`Studio Album ${segment}`), base, segment);
@@ -507,6 +508,15 @@ describe("price extraction (issue #48)", () => {
       );
       assert.strictEqual(parsed.price, 7);
       assert.strictEqual(parsed.currency, "EUR");
+      assert.strictEqual(parsed.priceMinimum, true);
+    });
+
+    it("uses minimum_price instead of a non-fixed current.price and marks it as a minimum", () => {
+      const parsed = parseBandcampTralbum(
+        tralbumHtml({ current: { type: "album", is_set_price: false, price: 0, minimum_price: 7, currency: "EUR" } }),
+      );
+      assert.strictEqual(parsed.price, 7);
+      assert.strictEqual(parsed.priceMinimum, true);
     });
 
     it("keeps a zero price for a free release instead of dropping it", () => {
@@ -514,6 +524,7 @@ describe("price extraction (issue #48)", () => {
         tralbumHtml({ current: { type: "album", is_set_price: null, minimum_price: 0, currency: "EUR" } }),
       );
       assert.strictEqual(parsed.price, 0);
+      assert.strictEqual(parsed.priceMinimum, undefined);
     });
 
     it("rejects a negative price instead of storing it (Copilot review, PR #86)", () => {
@@ -827,7 +838,7 @@ ${o.price}
         { label: "Hi-Res 48 kHz", price: "€17,79", banner: "€11,89" },
         { label: "CD Quality", price: "€15,49" },
       ]);
-      assert.deepStrictEqual(parseQobuzPurchaseModal(html), { price: 17.79, currency: "EUR" });
+      assert.deepStrictEqual(parseQobuzPurchaseModal(html), { price: 17.79, currency: "EUR", quality: "Hi-Res 48 kHz" });
     });
 
     it("prefers the Hi-Res label even when another offer is pricier", () => {
@@ -835,12 +846,17 @@ ${o.price}
         { label: "Hi-Res 48 kHz", price: "€10,00" },
         { label: "CD Quality", price: "€15,49" },
       ]);
-      assert.deepStrictEqual(parseQobuzPurchaseModal(html), { price: 10, currency: "EUR" });
+      assert.deepStrictEqual(parseQobuzPurchaseModal(html), { price: 10, currency: "EUR", quality: "Hi-Res 48 kHz" });
     });
 
     it("falls back to the regular offer when no Hi-Res label exists", () => {
       const html = modalHtml([{ label: "CD Quality", price: "€15,49" }]);
-      assert.deepStrictEqual(parseQobuzPurchaseModal(html), { price: 15.49, currency: "EUR" });
+      assert.deepStrictEqual(parseQobuzPurchaseModal(html), { price: 15.49, currency: "EUR", quality: "CD Quality" });
+    });
+
+    it("omits an amount when the offer tier has no store label", () => {
+      const html = modalHtml([{ label: "", price: "€15,49" }]);
+      assert.strictEqual(parseQobuzPurchaseModal(html), null);
     });
 
     it("returns null when no offer items are present", () => {
@@ -915,6 +931,46 @@ ${o.price}
         clearCache();
       }
     }
+
+    it("cancels failed HTTP/2 streams and ignores data after settlement", async () => {
+      const originalConnect = http2.connect;
+      let request;
+      const closeCodes = [];
+      http2.connect = () => {
+        const session = new EventEmitter();
+        session.close = () => {};
+        session.request = () => {
+          request = new EventEmitter();
+          request.close = (code) => closeCodes.push(code);
+          request.resume = () => {
+            throw new Error("failed streams must be canceled, not resumed");
+          };
+          request.end = () => {
+            process.nextTick(() => {
+              request.emit("response", { ":status": 503, "content-type": "text/html" });
+            });
+          };
+          return request;
+        };
+        return session;
+      };
+      try {
+        const result = await searchTestInternals.requestJsonH2Once(
+          "https://example.test/h2-failure",
+          { method: "GET", headers: {} },
+        );
+        assert.strictEqual(result.ok, false);
+        assert.deepStrictEqual(closeCodes, [http2.constants.NGHTTP2_CANCEL]);
+        assert.doesNotThrow(() => request.emit("data", {
+          toString() {
+            throw new Error("late data was accumulated");
+          },
+        }));
+        assert.doesNotThrow(() => request.emit("end"));
+      } finally {
+        http2.connect = originalConnect;
+      }
+    });
 
     it("rejects redirects for optional price fetches", async () => {
       let calls = 0;
@@ -1309,6 +1365,45 @@ ${o.price}
       }
     });
 
+    it("searchBandcamp uses the fixed mobile API for custom-domain links without fetching the custom host", async () => {
+      const seen = [];
+      const restore = stubFetch((url) => {
+        seen.push(url);
+        if (url.includes("autocomplete_elastic")) {
+          return jsonResponse({
+            auto: {
+              results: [
+                {
+                  type: "a",
+                  name: "Custom Album",
+                  band_name: "Custom Band",
+                  item_url_root: "https://music.example.test",
+                  item_url_path: "/album/custom-album",
+                  id: 556,
+                  band_id: 778,
+                },
+              ],
+            },
+          });
+        }
+        if (url.includes("api/mobile/")) {
+          return jsonResponse({ current: { type: "album", is_set_price: false, minimum_price: 6.5, currency: "EUR" } });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      });
+      try {
+        const results = await searchBandcamp("Custom Band", "Custom Album");
+        assert.strictEqual(results.length, 1);
+        assert.strictEqual(results[0].url, "https://music.example.test/album/custom-album");
+        assert.strictEqual(results[0].price, 6.5);
+        assert.strictEqual(results[0].priceMinimum, true);
+        assert.ok(seen.some((u) => u.includes("api/mobile/24/tralbum_details")));
+        assert.ok(!seen.some((u) => u.includes("music.example.test")), "the custom host must never be fetched");
+      } finally {
+        restore();
+      }
+    });
+
     it("searchQobuz attaches the hi-res price from the search item and keeps the country-scoped URL", async () => {
       const seen = [];
       const restore = stubFetch((url) => {
@@ -1357,7 +1452,7 @@ ${o.price}
                 {
                   title: "Page Album",
                   artist: { name: "Price Band" },
-                  url: "/fi-en/album/page-album/123456",
+                  url: "/album/page-album/123456",
                   purchasable: true,
                   hires: true,
                   maximum_bit_depth: 24,
@@ -1377,12 +1472,47 @@ ${o.price}
         assert.strictEqual(results.length, 1);
         assert.strictEqual(results[0].price, 20.49);
         assert.strictEqual(results[0].currency, "EUR");
-        assert.strictEqual(results[0].quality, "24-bit/96 kHz");
+        assert.strictEqual(results[0].quality, "Hi-Res 96 kHz");
+        assert.ok(results[0].url.includes("/fi-en/album/page-album/123456"), "the stored URL must be localized");
         assert.ok(seen.some((u) => u.includes("country=FI")), "the search call must carry the configured country");
         assert.ok(
           seen.some((u) => u.includes("/fi-en/v4/ajax/purchase-modal/album/123456")),
           "the list price must be read from the country-localized modal URL",
         );
+      } finally {
+        restore();
+      }
+    });
+
+    it("searchQobuz labels a CD-only modal price with the CD tier, not the search item's Hi-Res maximum", async () => {
+      const restore = stubFetch((url) => {
+        if (url.includes("api.json")) {
+          return jsonResponse({
+            albums: {
+              items: [
+                {
+                  title: "Cd Modal Album",
+                  artist: { name: "Cd Modal Band" },
+                  url: "/fi-en/album/cd-modal-album/124456",
+                  purchasable: true,
+                  hires: true,
+                  maximum_bit_depth: 24,
+                  maximum_sampling_rate: 96,
+                },
+              ],
+            },
+          });
+        }
+        if (url.includes("/v4/ajax/purchase-modal/")) {
+          return textResponse(modalHtml([{ label: "CD Quality", price: "€15,49" }]));
+        }
+        return textResponse("<html><body>no verified list price</body></html>");
+      });
+      try {
+        const results = await searchQobuz("Cd Modal Band", "Cd Modal Album", "FI");
+        assert.strictEqual(results.length, 1);
+        assert.strictEqual(results[0].price, 15.49);
+        assert.strictEqual(results[0].quality, "CD Quality");
       } finally {
         restore();
       }
@@ -1426,7 +1556,7 @@ ${o.price}
         assert.strictEqual(results.length, 1);
         assert.ok(results[0].url.includes("222"), "the Hi-Res edition's link should win");
         assert.strictEqual(results[0].price, 24.99, "the price must be the Hi-Res one");
-        assert.strictEqual(results[0].quality, "24-bit/192 kHz");
+        assert.strictEqual(results[0].quality, "Hi-Res 192 kHz");
       } finally {
         restore();
       }
@@ -1592,7 +1722,7 @@ ${o.price}
         assert.strictEqual(results.length, 1);
         assert.strictEqual(results[0].price, 17.79, "the amount must remain the modal list price");
         assert.strictEqual(results[0].currency, "USD");
-        assert.strictEqual(results[0].quality, "24-bit/48 kHz");
+        assert.strictEqual(results[0].quality, "Hi-Res 48 kHz");
         assert.ok(seen.some((u) => u.includes("/fi-en/album/currency-album/654")), "the page is fetched only to verify currency");
       } finally {
         restore();
@@ -1713,6 +1843,45 @@ ${o.price}
         const results = await searchQobuz("Qualifier Band", "Qualifier Album", "FI");
         assert.strictEqual(results.length, 1);
         assert.ok(results[0].url.includes("111"), "the live recording must remain a different release");
+      } finally {
+        restore();
+      }
+    });
+
+    it("searchQobuz does not treat a Hi-Res remix as the same release (Copilot review, PR #86)", async () => {
+      const restore = stubFetch((url) => {
+        if (url.includes("api.json")) {
+          return jsonResponse({
+            albums: {
+              items: [
+                {
+                  title: "Remix Album",
+                  artist: { name: "Remix Band" },
+                  url: "/fi-en/album/remix-album/111",
+                  purchasable: true,
+                  hires: false,
+                  maximum_bit_depth: 16,
+                  maximum_sampling_rate: 44.1,
+                },
+                {
+                  title: "Remix Album (2020 Remix Edition)",
+                  artist: { name: "Remix Band" },
+                  url: "/fi-en/album/remix-album-remix/222",
+                  purchasable: true,
+                  hires: true,
+                  maximum_bit_depth: 24,
+                  maximum_sampling_rate: 96,
+                },
+              ],
+            },
+          });
+        }
+        return textResponse("<html><body>no price data</body></html>");
+      });
+      try {
+        const results = await searchQobuz("Remix Band", "Remix Album", "FI");
+        assert.strictEqual(results.length, 1);
+        assert.ok(results[0].url.includes("111"), "the remix must remain a different release");
       } finally {
         restore();
       }

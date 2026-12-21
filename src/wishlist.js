@@ -169,10 +169,11 @@ function normalizeBuyLinks(links) {
         artist: String(link && link.artist ? link.artist : "").trim(),
         url: String(link && link.url ? link.url : "").trim(),
       };
-      // A link keeps a price only when the store's own payload carried a numeric
-      // one — never an estimate. Currency is the ISO 4217 code; displayPrice is
-      // the store's formatted string (e.g. "13,99 €"); quality labels the tier
-      // the price refers to (e.g. "24-bit/96 kHz" on Qobuz).
+      // A link keeps a numeric price only when the store's own payload carried
+      // one and its ISO 4217 currency is known — never an estimate or a bare
+      // ambiguous amount. displayPrice is the store's formatted string (e.g.
+      // "13,99 €") and may stand alone; quality labels the tier the price
+      // refers to (e.g. "24-bit/96 kHz" on Qobuz).
       // Only a number or a non-blank numeric string can carry a price:
       // Number(null), Number("") and Number(false) all evaluate to 0 (and
       // Number(true) to 1), so any other type is rejected before coercing —
@@ -182,11 +183,16 @@ function normalizeBuyLinks(links) {
         (typeof rawPrice === "string" && rawPrice.trim() !== "")
         ? Number(rawPrice)
         : NaN;
-      if (Number.isFinite(price) && price >= 0) normalized.price = price;
       const currency = String(link && link.currency ? link.currency : "").trim().toUpperCase();
-      if (/^[A-Z]{3}$/.test(currency)) normalized.currency = currency;
+      const hasCurrency = /^[A-Z]{3}$/.test(currency);
+      if (hasCurrency) normalized.currency = currency;
+      if (Number.isFinite(price) && price >= 0 && hasCurrency) normalized.price = price;
       const displayPrice = String(link && link.displayPrice ? link.displayPrice : "").trim();
       if (displayPrice) normalized.displayPrice = displayPrice.slice(0, 40);
+      if (link && link.priceMinimum === true &&
+          (normalized.price !== undefined || normalized.displayPrice)) {
+        normalized.priceMinimum = true;
+      }
       const quality = String(link && link.quality ? link.quality : "").trim();
       if (quality) normalized.quality = quality.slice(0, 60);
       return normalized;

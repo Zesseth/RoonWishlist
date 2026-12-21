@@ -229,17 +229,24 @@ function requestJsonH2Once(finalUrl, { method, headers, body, signal: parentSign
     };
     session.on("error", () => {});
     req.on("response", (respHeaders) => {
+      if (settled) return;
       const status = respHeaders[":status"];
       const ct = String(respHeaders["content-type"] || "");
       // Same rule as the fetch path: a 200 that is not JSON is a challenge and must
       // be retried, so it is reported as status-less rather than as a final 200.
       if (status !== 200 || !ct.includes("json")) {
-        req.resume();
+        // session.close() is graceful: cancel this failed stream before removing
+        // its abort protection, or its body can keep downloading after retries.
+        try { req.close(http2.constants.NGHTTP2_CANCEL); } catch {}
         finish({ ok: false, status: null, error: new Error(`HTTP ${status} ${ct || "no content-type"}`) });
       }
     });
-    req.on("data", (chunk) => { text += chunk; });
+    req.on("data", (chunk) => {
+      if (settled) return;
+      text += chunk;
+    });
     req.on("end", () => {
+      if (settled) return;
       try {
         finish({ ok: true, data: JSON.parse(text), status: 200 });
       } catch (error) {
@@ -439,12 +446,12 @@ function stripEditionWords(value) {
 // Release identity for the Hi-Res preference (Copilot review, PR #86): a
 // parenthetical/bracketed segment with an edition marker (remaster, deluxe,
 // ...) describes the same release and is removed. Segments that also name a
-// recording variant (live, acoustic, instrumental, demo, orchestral) are kept
+// recording variant (live, acoustic, instrumental, demo, orchestral, remix) are kept
 // even when they contain "version" or "edition" — those are different
 // recordings, not editions of the base release. EDITION_MARKERS is
 // case-sensitive and global, so test a lowercase copy with a non-global regex.
 const EDITION_MARKER_TEST = new RegExp(EDITION_MARKERS.source);
-const RECORDING_QUALIFIER_TEST = /\b(?:live|acoustic|instrumental|demo|orchestral)\b/i;
+const RECORDING_QUALIFIER_TEST = /\b(?:live|acoustic|instrumental|demo|orchestral|remix)\b/i;
 function releaseIdentity(title) {
   const stripped = String(title || "").replace(/\([^)]*\)|\[[^\]]*\]/g, (seg) => {
     const lower = seg.toLowerCase();
@@ -640,8 +647,8 @@ function toBandcampUrl(item) {
   // would store a link that points at no album at all (issue #87). The scheme is
   // validated (no javascript:/data: stored-XSS vectors) but the host is NOT
   // restricted: Bandcamp artists can use custom domains (Copilot review,
-  // PR #86). Server-side price fetching keeps the strict host guard in
-  // attachBandcampPrice, so custom-domain links are stored but not fetched.
+  // PR #86). Server-side price fetching never requests the custom host; the
+  // mobile fallback contacts only Bandcamp's fixed API endpoint.
   if (!url || !/\/album\//.test(url)) return null;
   try {
     const parsed = new URL(url);
@@ -703,14 +710,25 @@ function bandcampPriceFromTralbumData(data) {
   if (!current || typeof current !== "object") return null;
 
   let price = null;
-  if (typeof current.price === "number") price = current.price;
-  else if (current.is_set_price && typeof current.set_price === "number") price = current.set_price;
-  else if (typeof current.minimum_price === "number") price = current.minimum_price;
-  else if (typeof current.set_price === "number") price = current.set_price;
+  let priceMinimum = false;
+  if (current.is_set_price) {
+    if (typeof current.price === "number") price = current.price;
+    else if (typeof current.set_price === "number") price = current.set_price;
+  } else if (typeof current.minimum_price === "number") {
+    // A non-fixed release's minimum is a floor, not a fixed purchase price.
+    price = current.minimum_price;
+    priceMinimum = price > 0;
+  } else if (typeof current.price === "number") {
+    price = current.price;
+  } else if (typeof current.set_price === "number") {
+    price = current.set_price;
+  }
 
+  const validPrice = Number.isFinite(price) && price >= 0;
   return {
-    price: Number.isFinite(price) && price >= 0 ? price : null,
+    price: validPrice ? price : null,
     currency: typeof current.currency === "string" && current.currency ? current.currency : null,
+    ...(validPrice && priceMinimum ? { priceMinimum: true } : {}),
   };
 }
 
@@ -735,19 +753,25 @@ function parseBandcampTralbum(html) {
 // keyed by the album/band ids the autocomplete result already carried. Either
 // way the price is the store's own value; any failure just means no price.
 async function attachBandcampPrice(result, options = {}) {
-  // The URL comes from the autocomplete payload: only fetch Bandcamp's own pages.
-  if (!result || !isBandcampUrl(result.url)) return result;
+  if (!result) return result;
   const next = { ...result };
   const deadline = createPriceEnrichmentDeadline(options.deadlineMs);
   try {
-    const resp = await requestText(result.url, { headers: PAGE_HEADERS, signal: deadline.signal });
-    if (deadline.signal.aborted) return next;
-    if (resp.ok) {
-      const parsed = parseBandcampTralbum(resp.text);
-      if (parsed && parsed.price !== null) {
-        next.price = parsed.price;
-        if (parsed.currency) next.currency = parsed.currency;
-        return next;
+    // Only the album-page fetch is restricted to Bandcamp hosts. Custom-domain
+    // results can still use the mobile fallback below, which always contacts
+    // Bandcamp's fixed API endpoint with the autocomplete ids.
+    if (isBandcampUrl(result.url)) {
+      const resp = await requestText(result.url, { headers: PAGE_HEADERS, signal: deadline.signal });
+      if (deadline.signal.aborted) return next;
+      if (resp.ok) {
+        const parsed = parseBandcampTralbum(resp.text);
+        if (parsed && parsed.price !== null) {
+          next.price = parsed.price;
+          if (parsed.currency) next.currency = parsed.currency;
+          if (parsed.priceMinimum) next.priceMinimum = true;
+          else delete next.priceMinimum;
+          return next;
+        }
       }
     }
 
@@ -785,6 +809,8 @@ async function attachBandcampPrice(result, options = {}) {
         if (parsed && parsed.price !== null) {
           next.price = parsed.price;
           if (parsed.currency && !next.currency) next.currency = parsed.currency;
+          if (parsed.priceMinimum) next.priceMinimum = true;
+          else delete next.priceMinimum;
         }
       }
     }
@@ -998,7 +1024,8 @@ function parseDisplayedPrice(text) {
 // LIST price. The page JSON-LD can carry the Sublime subscriber price
 // instead, so the modal is the source for list prices. Returns the Hi-Res
 // labeled offer's price when present, otherwise the highest offer (regular
-// edition fallback, owner decision).
+// edition fallback, owner decision), together with that offer's own quality
+// label. An unlabeled tier is unverified and is never used for a price.
 function parseQobuzPurchaseModal(html) {
   const doc = String(html || "");
   const offers = [];
@@ -1017,7 +1044,9 @@ function parseQobuzPurchaseModal(html) {
     const labelEnd = offerDoc.indexOf("</label>");
     const scope = labelEnd === -1 ? offerDoc : offerDoc.slice(0, labelEnd);
     const labelMatch = scope.match(new RegExp(`id="offer-item-${n}-label"[^>]*title="([^"]*)"`));
-    const label = labelMatch ? labelMatch[1] : "";
+    const label = labelMatch ? labelMatch[1].trim() : "";
+    // Without the store's tier label, the amount cannot be labeled truthfully.
+    if (!label) continue;
     // Track Hi-Res presence separately from price parse success — a Hi-Res
     // offer whose price cannot be parsed must not be substituted with another
     // tier's price.
@@ -1039,7 +1068,7 @@ function parseQobuzPurchaseModal(html) {
   for (const o of pool) {
     if (o.price > best.price) best = o;
   }
-  return { price: best.price, currency: best.currency };
+  return { price: best.price, currency: best.currency, quality: best.label };
 }
 
 // Fetches the purchase modal for an album URL (measured endpoint pattern:
@@ -1049,7 +1078,7 @@ function parseQobuzPurchaseModal(html) {
 // list price; JSON-LD amounts are not used as a fallback because they can be
 // Sublime subscriber prices (issue #48, Copilot review PR #86).
 async function fetchQobuzModalPrice(albumUrl, options = {}) {
-  const m = String(albumUrl || "").match(/^(https?:\/\/www\.qobuz\.com(?:\/[a-z]{2}-[a-z]{2})?)\/album\/[^/]+\/([^/?#]+)/i);
+  const m = String(albumUrl || "").match(/^(https?:\/\/(?:www\.)?qobuz\.com(?:\/[a-z]{2}-[a-z]{2})?)\/album\/[^/]+\/([^/?#]+)/i);
   if (!m) return null;
   const modalUrl = `${m[1]}/v4/ajax/purchase-modal/album/${m[2]}`;
   if (!isQobuzUrl(modalUrl)) return null;
@@ -1061,29 +1090,35 @@ async function fetchQobuzModalPrice(albumUrl, options = {}) {
 async function attachQobuzPrice(result, options = {}) {
   // The URL comes from the Qobuz payload: only fetch Qobuz's own storefront pages.
   if (!result || !isQobuzUrl(result.url)) return result;
-  const next = { ...result };
+  const country = options.country || DEFAULT_COUNTRY;
+  const next = { ...result, url: localizeQobuzUrl(result.url, country) };
   if (next.price === undefined && !result._priceLocaleUnsupported) {
     const deadline = createPriceEnrichmentDeadline(options.deadlineMs);
     try {
       // Owner decision (issue #48, PR #86): only the purchase modal is a
       // verified LIST-price source. Page JSON-LD can carry the Sublime
       // subscriber price, so a modal failure leaves the link without a price.
-      const modal = await fetchQobuzModalPrice(result.url, { signal: deadline.signal });
+      const modal = await fetchQobuzModalPrice(next.url, { signal: deadline.signal });
       if (deadline.signal.aborted) return next;
-      if (modal && modal.currency) {
+      // The modal tier label is part of the price's identity. Never attach an
+      // amount whose tier is unverified, and never relabel it with the search
+      // item's maximum quality (which may describe a different offer).
+      if (modal && modal.quality && modal.currency) {
         next.price = modal.price;
         next.currency = modal.currency;
-      } else if (modal) {
+        next.quality = modal.quality;
+      } else if (modal && modal.quality) {
         // The modal amount is valid but its display symbol was ambiguous or
         // unmapped. Read ONLY an unambiguous ISO currency from the localized
         // page; never substitute the page's amount (Copilot review, PR #86).
-        const resp = await requestText(result.url, { headers: PAGE_HEADERS, signal: deadline.signal });
+        const resp = await requestText(next.url, { headers: PAGE_HEADERS, signal: deadline.signal });
         if (deadline.signal.aborted) return next;
         if (resp.ok) {
           const currency = parseQobuzPageCurrency(resp.text);
           if (currency) {
             next.price = modal.price;
             next.currency = currency;
+            next.quality = modal.quality;
           }
         }
       }
@@ -1092,6 +1127,7 @@ async function attachQobuzPrice(result, options = {}) {
     }
   }
   if (next.price !== undefined && !next.quality) {
+    // Prices carried by the search item itself retain its quality label.
     next.quality = qobuzQualityLabel(result._bit, result._sr);
   }
   return next;
@@ -1291,7 +1327,7 @@ async function searchQobuz(artist, title, country = DEFAULT_COUNTRY) {
       );
     const chosen = hiresOffers.length ? hiresOffers[0].result : ranked[0];
 
-    const withPrice = await attachQobuzPrice(chosen);
+    const withPrice = await attachQobuzPrice(chosen, { country });
     const { _hires, _bit, _sr, _priceLocaleUnsupported, ...clean } = withPrice;
     return [clean];
   }
@@ -1388,8 +1424,27 @@ async function searchAll(artist, title, country = DEFAULT_COUNTRY) {
 }
 
 function localizeQobuzUrl(url, country) {
+  const value = String(url);
   const locale = localeForCountry(country);
-  return String(url).replace(/(https?:\/\/www\.qobuz\.com\/)[a-z]{2}-[a-z]{2}(?=\/)/i, `$1${locale}`);
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return value;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+      (host !== "www.qobuz.com" && host !== "qobuz.com")) {
+    return value;
+  }
+  const segments = parsed.pathname.split("/");
+  if (segments.length > 1 && /^[a-z]{2}-[a-z]{2}$/i.test(segments[1])) {
+    segments[1] = locale;
+  } else {
+    segments.splice(1, 0, locale);
+  }
+  parsed.pathname = segments.join("/");
+  return parsed.toString();
 }
 
 module.exports = {
@@ -1411,6 +1466,7 @@ module.exports = {
   // Focused transport/cache/parser tests; production callers use the functions above.
   _test: {
     requestText,
+    requestJsonH2Once,
     setCached,
     getCached,
     dropCacheEntry,
