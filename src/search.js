@@ -765,7 +765,9 @@ async function attachBandcampPrice(result, options = {}) {
       if (deadline.signal.aborted) return next;
       if (resp.ok) {
         const parsed = parseBandcampTralbum(resp.text);
-        if (parsed && parsed.price !== null) {
+        // An amount without a currency is not displayable or persistable. Try
+        // the mobile fallback for a complete price instead of returning early.
+        if (parsed && parsed.price !== null && (parsed.currency || next.currency)) {
           next.price = parsed.price;
           if (parsed.currency) next.currency = parsed.currency;
           if (parsed.priceMinimum) next.priceMinimum = true;

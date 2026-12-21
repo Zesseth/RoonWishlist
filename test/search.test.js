@@ -1365,6 +1365,42 @@ ${o.price}
       }
     });
 
+    it("searchBandcamp tries the mobile fallback when the page price lacks currency", async () => {
+      const seen = [];
+      const restore = stubFetch((url) => {
+        seen.push(url);
+        if (url.includes("autocomplete_elastic")) {
+          return jsonResponse({
+            auto: {
+              results: [
+                {
+                  type: "a",
+                  name: "Currency Fallback Album",
+                  band_name: "Currency Fallback Band",
+                  item_url_path: "https://priceband.bandcamp.com/album/currency-fallback",
+                  id: 557,
+                  band_id: 779,
+                },
+              ],
+            },
+          });
+        }
+        if (url.includes("api/mobile/")) {
+          return jsonResponse({ current: { type: "album", is_set_price: true, set_price: 7.5, currency: "EUR" } });
+        }
+        return textResponse(tralbumHtml({ current: { type: "album", is_set_price: true, set_price: 7.5 } }));
+      });
+      try {
+        const results = await searchBandcamp("Currency Fallback Band", "Currency Fallback Album");
+        assert.strictEqual(results.length, 1);
+        assert.strictEqual(results[0].price, 7.5);
+        assert.strictEqual(results[0].currency, "EUR");
+        assert.ok(seen.some((u) => u.includes("api/mobile/24/tralbum_details")), "the incomplete page price must not skip the mobile fallback");
+      } finally {
+        restore();
+      }
+    });
+
     it("searchBandcamp uses the fixed mobile API for custom-domain links without fetching the custom host", async () => {
       const seen = [];
       const restore = stubFetch((url) => {
