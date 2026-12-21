@@ -41,4 +41,20 @@ describe("Qobuz location", () => {
       "https://www.qobuz.com/fi-en/album/ride-the-lightning/abc",
     );
   });
+
+  it("adds the configured locale when the Qobuz URL has none and preserves its query", () => {
+    assert.strictEqual(
+      localizeQobuzUrl("https://www.qobuz.com/album/ride-the-lightning/abc?foo=bar", "FI"),
+      "https://www.qobuz.com/fi-en/album/ride-the-lightning/abc?foo=bar",
+    );
+    assert.strictEqual(
+      localizeQobuzUrl("https://qobuz.com/album/ride-the-lightning/abc", "DE"),
+      "https://qobuz.com/de-de/album/ride-the-lightning/abc",
+    );
+  });
+
+  it("leaves non-Qobuz and invalid URLs unchanged", () => {
+    assert.strictEqual(localizeQobuzUrl("https://example.com/album/x/123", "FI"), "https://example.com/album/x/123");
+    assert.strictEqual(localizeQobuzUrl("not a url", "FI"), "not a url");
+  });
 });

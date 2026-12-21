@@ -3,6 +3,7 @@ data/wishlist.json
 data/ignored-low-quality.json
 *.log
 .env
+pics/*
 
 # Roon pairing token / runtime state (machine-specific, never commit)
 config.json

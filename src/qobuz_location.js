@@ -18,16 +18,25 @@ function normalizeCountry(value) {
   return /^[A-Z]{2}$/.test(country) ? country : "";
 }
 
+const COUNTRY_LOCALES = {
+  FI: "fi-en", SE: "se-en", NO: "no-en", DK: "dk-en",
+  DE: "de-de", AT: "at-de", CH: "ch-de", FR: "fr-fr",
+  BE: "be-fr", GB: "gb-en", IE: "ie-en", NL: "nl-nl",
+  ES: "es-es", IT: "it-it", PT: "pt-pt", US: "us-en",
+  CA: "ca-en", AU: "au-en",
+};
+
 function localeForCountry(country) {
   const normalized = normalizeCountry(country) || DEFAULT_COUNTRY;
-  const locales = {
-    FI: "fi-en", SE: "se-en", NO: "no-en", DK: "dk-en",
-    DE: "de-de", AT: "at-de", CH: "ch-de", FR: "fr-fr",
-    BE: "be-fr", GB: "gb-en", IE: "ie-en", NL: "nl-nl",
-    ES: "es-es", IT: "it-it", PT: "pt-pt", US: "us-en",
-    CA: "ca-en", AU: "au-en",
-  };
-  return locales[normalized] || locales[DEFAULT_COUNTRY];
+  return COUNTRY_LOCALES[normalized] || COUNTRY_LOCALES[DEFAULT_COUNTRY];
+}
+
+// Copilot review (PR #86): localeForCountry falls back to fi-en for unmapped
+// countries (e.g. NZ), so a price fetched from that localized page would be
+// the wrong storefront's price. Callers use this to omit the price instead.
+function supportsCountry(country) {
+  const normalized = normalizeCountry(country);
+  return !normalized || Object.prototype.hasOwnProperty.call(COUNTRY_LOCALES, normalized);
 }
 
 const COUNTRY_OPTIONS = [
@@ -44,4 +53,5 @@ module.exports = {
   detectCountry,
   normalizeCountry,
   localeForCountry,
+  supportsCountry,
 };
