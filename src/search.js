@@ -781,17 +781,89 @@ function parseQobuzPagePrice(html) {
 
 // A result without a price from the search item gets one fetch of its own
 // localized store page (cached). Failure just means no price, never a guess.
+// Parses a displayed price like "€17,79" (measured on Qobuz fi-en) into a
+// number and an ISO currency code. Comma decimals are converted; the currency
+// symbol is mapped when known, otherwise currency is null.
+function parseDisplayedPrice(text) {
+  const m = String(text || "").match(/([^\d.,]*)(\d+(?:[.,]\d{1,2})?)/);
+  if (!m) return null;
+  let num = m[2];
+  if (num.includes(",") && !num.includes(".")) num = num.replace(",", ".");
+  const price = Number(num);
+  if (!Number.isFinite(price)) return null;
+  const currencyMap = { "€": "EUR", "$": "USD", "£": "GBP" };
+  return { price, currency: currencyMap[m[1].trim()] || null };
+}
+
+// Parses the Qobuz purchase modal (structure measured from a live page,
+// PR #86): each quality offer is a radio input id="offer-item-<n>" with a
+// label span (id="offer-item-<n>-label", title = quality name, e.g.
+// "Hi-Res 48 kHz") and a price div (id="offer-item-<n>-price") holding the
+// LIST price. The page JSON-LD can carry the Sublime subscriber price
+// instead, so the modal is the source for list prices. Returns the Hi-Res
+// labeled offer's price when present, otherwise the highest offer (regular
+// edition fallback, owner decision).
+function parseQobuzPurchaseModal(html) {
+  const doc = String(html || "");
+  const offers = [];
+  const inputRe = /<input\b[^>]*\bid="offer-item-(\d+)"[^>]*>/g;
+  let m;
+  while ((m = inputRe.exec(doc)) !== null) {
+    const n = m[1];
+    const labelMatch = doc.match(new RegExp(`id="offer-item-${n}-label"[^>]*title="([^"]*)"`));
+    const priceMatch = doc.match(new RegExp(`id="offer-item-${n}-price"[\\s\\S]{0,800}?font-bold text-primary">\\s*([^<]+?)\\s*<`));
+    if (!priceMatch) continue;
+    const parsed = parseDisplayedPrice(priceMatch[1]);
+    if (!parsed) continue;
+    offers.push({ label: labelMatch ? labelMatch[1] : "", price: parsed.price, currency: parsed.currency });
+  }
+  if (!offers.length) return null;
+  const hires = offers.filter((o) => /hi-?res/i.test(o.label));
+  const pool = hires.length ? hires : offers;
+  let best = pool[0];
+  for (const o of pool) {
+    if (o.price > best.price) best = o;
+  }
+  return { price: best.price, currency: best.currency };
+}
+
+// Fetches the purchase modal for an album URL (measured endpoint pattern:
+// <locale>/v4/ajax/purchase-modal/album/<album-id>) and returns its Hi-Res
+// list price. The endpoint's anonymous behavior is unverified from the dev
+// machine (the storefront blocks this IP) — attachQobuzPrice falls back to
+// the JSON-LD page price when this returns null. Live verification is
+// tracked on issue #48.
+async function fetchQobuzModalPrice(albumUrl) {
+  const m = String(albumUrl || "").match(/^(https?:\/\/www\.qobuz\.com(?:\/[a-z]{2}-[a-z]{2})?)\/album\/[^/]+\/([^/?#]+)/i);
+  if (!m) return null;
+  const modalUrl = `${m[1]}/v4/ajax/purchase-modal/album/${m[2]}`;
+  if (!isQobuzUrl(modalUrl)) return null;
+  const resp = await requestText(modalUrl, { headers: PAGE_HEADERS });
+  if (!resp.ok) return null;
+  return parseQobuzPurchaseModal(resp.text);
+}
+
 async function attachQobuzPrice(result) {
   // The URL comes from the Qobuz payload: only fetch Qobuz's own storefront pages.
   if (!result || !isQobuzUrl(result.url)) return result;
   const next = { ...result };
   if (next.price === undefined) {
-    const resp = await requestText(result.url, { headers: PAGE_HEADERS });
-    if (resp.ok) {
-      const parsed = parseQobuzPagePrice(resp.text);
-      if (parsed) {
-        next.price = parsed.price;
-        if (parsed.currency) next.currency = parsed.currency;
+    // Owner decision (PR #86): show the LIST price. The purchase modal carries
+    // per-quality list prices with labels; the page JSON-LD can carry the
+    // Sublime subscriber price instead, so the modal is tried first and the
+    // JSON-LD page parse is the fallback.
+    const modal = await fetchQobuzModalPrice(result.url);
+    if (modal) {
+      next.price = modal.price;
+      if (modal.currency) next.currency = modal.currency;
+    } else {
+      const resp = await requestText(result.url, { headers: PAGE_HEADERS });
+      if (resp.ok) {
+        const parsed = parseQobuzPagePrice(resp.text);
+        if (parsed) {
+          next.price = parsed.price;
+          if (parsed.currency) next.currency = parsed.currency;
+        }
       }
     }
   }
@@ -1093,5 +1165,7 @@ module.exports = {
   parseBandcampTralbum,
   bandcampPriceFromTralbumData,
   parseQobuzPagePrice,
+  parseQobuzPurchaseModal,
+  parseDisplayedPrice,
   qobuzPriceFromAlbum,
 };

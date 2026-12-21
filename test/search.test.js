@@ -14,6 +14,8 @@ const {
   toBandcampUrl,
   parseBandcampTralbum,
   parseQobuzPagePrice,
+  parseQobuzPurchaseModal,
+  parseDisplayedPrice,
   qobuzPriceFromAlbum,
 } = require("../src/search");
 
@@ -687,7 +689,90 @@ describe("price extraction (issue #48)", () => {
     });
   });
 
+  describe("parseQobuzPurchaseModal", () => {
+    // Structure measured from a live Qobuz purchase modal (Insomnium —
+    // Netherworlds, album id btgw77vsgh88f): radio inputs offer-item-<n>,
+    // label spans whose title is the quality name, price divs with the list
+    // price, and optional Sublime banner attributes on the wrapper.
+    const modalHtml = (offers) =>
+      offers
+        .map(
+          (o, i) => `
+<div class="relative inline-block isolate group " data-offer-value="${1000 + i}"${o.banner ? ` data-offer-banner-price="${o.banner}" data-offer-banner-original-price="${o.price}"` : ""}>
+<input type="radio" id="offer-item-${100 + i}" name="eqho-purchase-modal-offer" value="${1000 + i}" class="sr-only peer">
+<label for="offer-item-${100 + i}">
+<span id="offer-item-${100 + i}-label" class="typo-main-heading-xs font-bold text-primary" title="${o.label}">
+${o.label}
+</span>
+<div id="offer-item-${100 + i}-price" class="flex flex-wrap">
+<span class="flex gap-8 items-center">
+<span class="typo-main-heading-xs font-bold text-primary">
+${o.price}
+</span>
+</span>
+</div>
+</label>
+</div>`,
+        )
+        .join("\n");
+
+    it("picks the Hi-Res labeled offer's list price (measured: Hi-Res 48 kHz €17,79 over CD Quality €15,49)", () => {
+      const html = modalHtml([
+        { label: "Hi-Res 48 kHz", price: "€17,79", banner: "€11,89" },
+        { label: "CD Quality", price: "€15,49" },
+      ]);
+      assert.deepStrictEqual(parseQobuzPurchaseModal(html), { price: 17.79, currency: "EUR" });
+    });
+
+    it("prefers the Hi-Res label even when another offer is pricier", () => {
+      const html = modalHtml([
+        { label: "Hi-Res 48 kHz", price: "€10,00" },
+        { label: "CD Quality", price: "€15,49" },
+      ]);
+      assert.deepStrictEqual(parseQobuzPurchaseModal(html), { price: 10, currency: "EUR" });
+    });
+
+    it("falls back to the regular offer when no Hi-Res label exists", () => {
+      const html = modalHtml([{ label: "CD Quality", price: "€15,49" }]);
+      assert.deepStrictEqual(parseQobuzPurchaseModal(html), { price: 15.49, currency: "EUR" });
+    });
+
+    it("returns null when no offer items are present", () => {
+      assert.strictEqual(parseQobuzPurchaseModal("<html><body>no modal</body></html>"), null);
+    });
+
+    it("parses displayed prices with comma decimals and currency symbols", () => {
+      assert.deepStrictEqual(parseDisplayedPrice("€17,79"), { price: 17.79, currency: "EUR" });
+      assert.deepStrictEqual(parseDisplayedPrice("€8,69"), { price: 8.69, currency: "EUR" });
+      assert.deepStrictEqual(parseDisplayedPrice("17.79"), { price: 17.79, currency: null });
+      assert.strictEqual(parseDisplayedPrice("no price"), null);
+    });
+  });
+
   describe("search wiring with a stubbed fetch", () => {
+    // Shared modal markup builder for the wiring tests below (same measured
+    // structure as in the parseQobuzPurchaseModal describe above).
+    const modalHtml = (offers) =>
+      offers
+        .map(
+          (o, i) => `
+<div class="relative inline-block isolate group " data-offer-value="${1000 + i}">
+<input type="radio" id="offer-item-${100 + i}" name="eqho-purchase-modal-offer" value="${1000 + i}" class="sr-only peer">
+<label for="offer-item-${100 + i}">
+<span id="offer-item-${100 + i}-label" class="typo-main-heading-xs font-bold text-primary" title="${o.label}">
+${o.label}
+</span>
+<div id="offer-item-${100 + i}-price" class="flex flex-wrap">
+<span class="flex gap-8 items-center">
+<span class="typo-main-heading-xs font-bold text-primary">
+${o.price}
+</span>
+</span>
+</div>
+</label>
+</div>`,
+        )
+        .join("\n");
     const jsonResponse = (data) => ({
       ok: true,
       status: 200,
@@ -988,6 +1073,83 @@ describe("price extraction (issue #48)", () => {
         const results = await searchQobuz("Price Band", "Tribute Clash Album", "FI");
         assert.strictEqual(results.length, 1);
         assert.ok(results[0].url.includes("111"), "the best-matching artist's release should win over a hires tribute entry");
+      } finally {
+        restore();
+      }
+    });
+
+    it("searchQobuz prefers the purchase modal list price over the JSON-LD subscriber price", async () => {
+      const restore = stubFetch((url) => {
+        if (url.includes("api.json")) {
+          return jsonResponse({
+            albums: {
+              items: [
+                {
+                  title: "Modal Album",
+                  artist: { name: "Modal Band" },
+                  url: "/fi-en/album/modal-album/999",
+                  purchasable: true,
+                  hires: true,
+                  maximum_bit_depth: 24,
+                  maximum_sampling_rate: 48,
+                },
+              ],
+            },
+          });
+        }
+        if (url.includes("/v4/ajax/purchase-modal/")) {
+          return textResponse(
+            modalHtml([
+              { label: "Hi-Res 48 kHz", price: "€17,79" },
+              { label: "CD Quality", price: "€15,49" },
+            ]),
+          );
+        }
+        // The album page JSON-LD carries the Sublime subscriber price.
+        return textResponse(
+          '<script type="application/ld+json">{"@type":"Product","offers":{"priceCurrency":"EUR","price":11.89,"availability":"https://schema.org/OnlineOnly"}}</script>',
+        );
+      });
+      try {
+        const results = await searchQobuz("Modal Band", "Modal Album", "FI");
+        assert.strictEqual(results.length, 1);
+        assert.strictEqual(results[0].price, 17.79, "the modal list price must win over the JSON-LD subscriber price");
+        assert.strictEqual(results[0].currency, "EUR");
+      } finally {
+        restore();
+      }
+    });
+
+    it("searchQobuz falls back to the JSON-LD page price when the purchase modal fails", async () => {
+      const restore = stubFetch((url) => {
+        if (url.includes("api.json")) {
+          return jsonResponse({
+            albums: {
+              items: [
+                {
+                  title: "Fallback Album",
+                  artist: { name: "Fallback Band" },
+                  url: "/fi-en/album/fallback-album/888",
+                  purchasable: true,
+                  hires: true,
+                  maximum_bit_depth: 24,
+                  maximum_sampling_rate: 96,
+                },
+              ],
+            },
+          });
+        }
+        if (url.includes("/v4/ajax/purchase-modal/")) {
+          return { ok: false, status: 403, text: async () => "forbidden" };
+        }
+        return textResponse(
+          '<script type="application/ld+json">{"@type":"Product","offers":{"priceCurrency":"EUR","price":11.89,"availability":"https://schema.org/OnlineOnly"}}</script>',
+        );
+      });
+      try {
+        const results = await searchQobuz("Fallback Band", "Fallback Album", "FI");
+        assert.strictEqual(results.length, 1);
+        assert.strictEqual(results[0].price, 11.89, "the JSON-LD fallback price must be used when the modal fails");
       } finally {
         restore();
       }
