@@ -1094,16 +1094,15 @@
       if (!section || !ul) return;
       section.hidden = !items.length;
       ul.innerHTML = "";
-      const filteredOwned = filterWishlistItems(items, getFilterPref("wishlist"));
-      $("owned-count").textContent = countLabel(filteredOwned.length, items.length);
-      if (!filteredOwned.length) {
-        if (items.length) {
-          ul.innerHTML = '<li class="empty">No albums match the current filter.</li>';
-        }
-        return;
-      }
+      // The streaming filter deliberately does not apply to this list: the
+      // streaming check never flags an album already owned in full lossless
+      // ("local wins", src/streaming_availability.js), so filtering by
+      // streamUnavailable could never match a row here. The sort preference is
+      // still shared with the wishlist list.
+      $("owned-count").textContent = items.length + (items.length === 1 ? " album" : " albums");
+      if (!items.length) return;
       // No store search here: you already own these, so buy links would be noise.
-      renderWishlistItems(ul, filteredOwned, false, { showStores: false, listId: "wishlist" });
+      renderWishlistItems(ul, items, false, { showStores: false, listId: "wishlist" });
       showUntagSupport();
     }
 
@@ -1152,8 +1151,8 @@
           setSortPref(listId, sel.value);
           if (listId === "low-quality") loadLowQualityWishlist();
           else {
-            // The owned-lossless section shares the "wishlist" prefs, so it must
-            // re-render on change too — not only on the next 30 s loadWishlist poll.
+            // The owned-lossless section shares the "wishlist" sort preference, so
+            // it must re-render on change too — not only on the next 30 s poll.
             loadRoonTagWishlist();
             loadOwnedLossless();
           }
@@ -1186,20 +1185,19 @@
         sel.addEventListener("change", () => {
           setFilterPref(listId, sel.value);
           if (listId === "low-quality") loadLowQualityWishlist();
-          else {
-            // The owned-lossless section shares the "wishlist" prefs, so it must
-            // re-render on change too — not only on the next 30 s loadWishlist poll.
-            loadRoonTagWishlist();
-            loadOwnedLossless();
-          }
+          else loadRoonTagWishlist();
+          // The owned-lossless section ignores the streaming filter (the check
+          // never flags locally owned lossless albums — "local wins"), so unlike
+          // the sort preference it needs no re-render here.
         });
       }
     }
     // Streaming-availability filter (issue #83): the streaming check flags
     // entries that disappeared from every checked catalogue (issue #34), so
-    // "gone" keeps only those. The check iterates every wishlist entry
-    // (src/streaming_availability.js), so owned-lossless entries can be flagged
-    // too — the filter applies to them like to any other entry.
+    // "gone" keeps only those. The check never flags an album already owned
+    // locally in full lossless ("local wins", src/streaming_availability.js),
+    // so the filter is meaningful for the buy list only — the owned-lossless
+    // section deliberately ignores it (see renderOwnedLossless).
     function filterWishlistItems(items, pref) {
       if (pref !== "gone") return items;
       return items.filter((a) => a.streamUnavailable === true);
@@ -1364,6 +1362,16 @@
       }
     }
 
+    // Persist found buy links for the album. Never called with an empty list: a
+    // failed or bot-blocked store lookup must not wipe stored links (#87).
+    async function persistBuyLinks(artist, title, results) {
+      await api("/wishlist/links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ artist, title, buyLinks: results }),
+      });
+    }
+
     // Search the stores and render buy links into `box`.
     async function searchInto(box, artist, title, btn) {
       if (btn) btn.disabled = true;
@@ -1371,20 +1379,31 @@
       try {
         const params = new URLSearchParams({ artist: artist || "", title: title || "" });
         const results = await api("/search?" + params.toString());
+        if (!box.isConnected) {
+          // The list re-rendered while the search was in flight (a sort/filter
+          // change or the 30 s poll replaces the row and detaches this box), so
+          // rendering here would be invisible. Persist the links anyway and
+          // reload so the fresh render shows them.
+          if (results && results.length) {
+            await persistBuyLinks(artist, title, results);
+            loadWishlist();
+          }
+          return;
+        }
         if (!results || !results.length) {
           // Do not persist an empty result: a failed or bot-blocked store lookup must
           // not wipe links already stored for the album (#87).
           box.innerHTML = '<div class="album-meta">No store results found.</div>';
         } else {
           renderStoreResults(box, results, artist, title);
-          await api("/wishlist/links", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ artist, title, buyLinks: results }),
-          });
+          await persistBuyLinks(artist, title, results);
         }
       } catch (e) {
-        box.innerHTML = '<div class="album-meta" style="color:var(--danger)">Search failed: ' + esc(e.message) + '</div>';
+        if (box.isConnected) {
+          box.innerHTML = '<div class="album-meta" style="color:var(--danger)">Search failed: ' + esc(e.message) + '</div>';
+        } else {
+          toast("Search failed: " + e.message, "err");
+        }
       } finally {
         if (btn) btn.disabled = false;
       }
