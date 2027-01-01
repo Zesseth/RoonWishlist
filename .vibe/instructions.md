@@ -172,17 +172,17 @@ git push
 
 ---
 
-## PULL REQUESTIT: AINA DRAFT (KRIITTINEN)
+## PULL REQUESTS: ALWAYS DRAFT (CRITICAL)
 
-**KAIKKI PR:t luodaan AINA draft-tilassa:** `gh pr create --draft ...`
+**ALL PRs are ALWAYS created in draft state:** `gh pr create --draft ...`
 
-- **ALA KOSKAAN merkitse PR:aa "Ready for review"** ilman kayttajan nimenomaista,
-  PR-kohtaista lupaa. GitHub Copilot katselmoi automaattisesti kaikki ei-draft PR:t,
-  ja kayttaja (Zesseth) haluaa itse hyvaksya ne siihen vaiheeseen. Draft-PR:ita
-  Copilot ei kasittele.
-- Jos kayttaja pyyaa "tee PR" -> tee AINA draft ja ilmoita etta se odottaa hansen
-  katselmointiaan.
-- Jos kayttaja pyyaa merkitsemaan PR:n valmiiksi -> varmista ensin erikseen:
-  "Tama kaynnistaa Copilotin automaattisen katselmoinnin — varmistatko?"
-- Tama koskee KAIKKIA Zesseth:n repoja. Lahde: ~/.vibe/AGENTS.md (PR-KAYTANTO-osio).
+- **NEVER mark a PR "Ready for review"** without the owner's explicit,
+  per-PR approval. GitHub Copilot automatically reviews all non-draft PRs,
+  and the owner (Zesseth) wants to gate that step personally. Copilot does
+  not process draft PRs.
+- If the owner asks to "create a PR" -> ALWAYS create a draft and report
+  that it awaits their review.
+- If the owner asks to mark a PR ready -> confirm separately first:
+  "This will trigger Copilot's automatic review — confirm?"
+- This applies to ALL Zesseth repos. Source: ~/.vibe/AGENTS.md (PR policy section).
 
