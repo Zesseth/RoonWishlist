@@ -726,8 +726,11 @@ function bandcampPriceFromTralbumData(data) {
   let price = null;
   let priceMinimum = false;
   if (current.is_set_price) {
-    if (typeof current.price === "number") price = current.price;
-    else if (typeof current.set_price === "number") price = current.set_price;
+    // The artist-set price is the purchase price of a fixed-price release;
+    // current.price can diverge from it, so it is only a fallback
+    // (Copilot review, PR #86).
+    if (typeof current.set_price === "number") price = current.set_price;
+    else if (typeof current.price === "number") price = current.price;
   } else if (typeof current.minimum_price === "number") {
     // A non-fixed release's minimum is a floor, not a fixed purchase price.
     price = current.minimum_price;
@@ -1001,24 +1004,39 @@ function parseDisplayedPrice(text) {
   const hasDot = num.includes(".");
   let normalized;
   if (hasComma && hasDot) {
-    // Both separators: the rightmost one is the decimal separator.
+    // Both separators: the rightmost one is the decimal separator, the other
+    // a thousands separator. The grouping is validated strictly — malformed
+    // store text ("17,79.00") must leave the link without a price instead of
+    // a guessed amount (Copilot review, PR #86).
     const decimalSep = num.lastIndexOf(",") > num.lastIndexOf(".") ? "," : ".";
     const thousandsSep = decimalSep === "," ? "." : ",";
-    normalized = num.split(thousandsSep).join("").replace(decimalSep, ".");
+    const decIndex = num.lastIndexOf(decimalSep);
+    const intPart = num.slice(0, decIndex);
+    const decPart = num.slice(decIndex + 1);
+    if (!/^\d{1,2}$/.test(decPart)) return null;
+    const groups = intPart.split(thousandsSep);
+    if (!/^\d{1,3}$/.test(groups[0])) return null;
+    if (groups.slice(1).some((group) => !/^\d{3}$/.test(group))) return null;
+    normalized = groups.join("") + "." + decPart;
   } else if (hasComma || hasDot) {
     const sep = hasComma ? "," : ".";
     const parts = num.split(sep);
     const last = parts[parts.length - 1];
-    if (parts.length === 2 && last.length === 3) {
-      // "1,234" / "1.234": ambiguous (thousands grouping vs. a three-decimal
-      // price in the other locale) — reject rather than guess.
-      return null;
-    }
-    if (parts.length > 2) {
-      // Several separators: thousands grouping ("1,234,567" / "1.234.567").
-      normalized = parts.join("");
+    if (parts.length === 2) {
+      if (last.length === 3) {
+        // "1,234" / "1.234": ambiguous (thousands grouping vs. a three-decimal
+        // price in the other locale) — reject rather than guess.
+        return null;
+      }
+      if (!/^\d+$/.test(parts[0]) || !/^\d{1,2}$/.test(last)) return null;
+      normalized = parts[0] + "." + last;
     } else {
-      normalized = parts.join(".");
+      // Several separators: thousands grouping ("1,234,567" / "1.234.567").
+      // Every group after the first must be exactly three digits, so
+      // separator-only or misgrouped text ("...", "1,234,56") is rejected.
+      if (!/^\d{1,3}$/.test(parts[0])) return null;
+      if (parts.slice(1).some((group) => !/^\d{3}$/.test(group))) return null;
+      normalized = parts.join("");
     }
   } else {
     normalized = num;

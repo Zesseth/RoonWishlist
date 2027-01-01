@@ -519,6 +519,13 @@ describe("price extraction (issue #48)", () => {
       assert.deepStrictEqual(parsed, { price: 9, currency: "EUR" });
     });
 
+    it("prefers set_price over a diverging current.price on a fixed-price release (Copilot review, PR #86)", () => {
+      const parsed = parseBandcampTralbum(
+        tralbumHtml({ current: { type: "album", is_set_price: true, price: 2, set_price: 9, currency: "EUR" } }),
+      );
+      assert.deepStrictEqual(parsed, { price: 9, currency: "EUR" });
+    });
+
     it("uses the store-stated minimum for a name-your-price release", () => {
       const parsed = parseBandcampTralbum(
         tralbumHtml({ current: { type: "album", is_set_price: null, set_price: 7, minimum_price: 7, currency: "EUR" } }),
@@ -918,6 +925,19 @@ ${o.price}
       // Negative displayed prices are rejected.
       assert.strictEqual(parseDisplayedPrice("-€5"), null);
       assert.strictEqual(parseDisplayedPrice("€5-"), null);
+    });
+
+    it("rejects malformed separators instead of storing a guessed price (Copilot review, PR #86)", () => {
+      // Separator-only text must not become a zero price.
+      assert.strictEqual(parseDisplayedPrice("€..."), null);
+      assert.strictEqual(parseDisplayedPrice("€"), null);
+      // Mixed styles with misgrouped thousands must not become a wrong amount.
+      assert.strictEqual(parseDisplayedPrice("€17,79.00"), null);
+      assert.strictEqual(parseDisplayedPrice("1,234,56"), null);
+      assert.strictEqual(parseDisplayedPrice("17,"), null);
+      // Well-formed grouping in both styles still parses.
+      assert.deepStrictEqual(parseDisplayedPrice("€1.234.567,89"), { price: 1234567.89, currency: "EUR" });
+      assert.deepStrictEqual(parseDisplayedPrice("€1,234,567.89"), { price: 1234567.89, currency: "EUR" });
     });
   });
 
