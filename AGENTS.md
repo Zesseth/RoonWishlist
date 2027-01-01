@@ -179,6 +179,12 @@ point), permanently — never the state of one branch.
   directly to main; create a feature branch and open a PR. If a push to `main`
   reports "Bypassed rule violations", that push should not have happened — stop and
   tell the user.
+- **ALL pull requests are created as DRAFT** (`gh pr create --draft ...`). Never
+  open a PR as "ready for review" and never mark one ready without the user's
+  explicit, per-PR approval. Reason: GitHub Copilot auto-reviews all non-draft
+  PRs, and the user gates that step personally — draft PRs are invisible to
+  Copilot review. If asked to mark a PR ready, confirm first: "Marking this
+  ready will trigger automatic Copilot review — confirm?"
 
 ## Development environment
 
@@ -199,3 +205,18 @@ point), permanently — never the state of one branch.
 - Creating a GitHub Projects (v2) board requires
   `gh auth refresh -s project -s read:project` (the current token lacks the
   `project` scope).
+
+### Ready-PR push discipline (Review new pushes is enabled)
+
+Every push to a **ready** PR triggers a NEW Copilot review and consumes AI
+credits (repo rulesets have `review_on_push=true`). Follow this workflow:
+
+1. **Feature branches and draft PRs:** push freely in small increments — no
+   review is triggered (`review_draft_pull_requests=false`).
+2. **Ready PRs (in review):** WAIT for the Copilot review to finish, collect
+   ALL fixes, and push them as ONE combined batch. Never push fix-by-fix to
+   a ready PR.
+3. **If small incremental changes are unavoidable on a ready PR:** ask the
+   owner to convert the PR back to draft for the work period — pushes in
+   draft trigger no review. Note: the draft-to-ready transition itself
+   triggers a new review, so the round-trip costs one review; use judiciously.

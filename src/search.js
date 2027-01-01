@@ -353,6 +353,33 @@ function buildQuery(artist, title) {
     .join(" ");
 }
 
+function isBandcampUrl(url) {
+  try {
+    const parsed = new URL(String(url || ""));
+    // Host alone is not enough: javascript://bandcamp.com/... parses with
+    // hostname "bandcamp.com", and the resulting link would be dropped later
+    // by normalizeBuyLinks — wiping previously stored valid links on sync.
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === "bandcamp.com" || host.endsWith(".bandcamp.com");
+  } catch {
+    return false;
+  }
+}
+
+function isQobuzUrl(url) {
+  try {
+    const parsed = new URL(String(url || ""));
+    // Same scheme rule as isBandcampUrl: a non-http(s) URL can parse with a
+    // matching hostname and would be dropped later by normalizeBuyLinks.
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === "qobuz.com" || host.endsWith(".qobuz.com");
+  } catch {
+    return false;
+  }
+}
+
 function toBandcampUrl(item) {
   if (!item) return null;
   let url = null;
@@ -362,8 +389,10 @@ function toBandcampUrl(item) {
     url = `${item.item_url_root.replace(/\/$/, "")}/${String(item.item_url_path).replace(/^\//, "")}`;
   }
   // Only an album page is a usable buy link: falling back to the bare artist root
-  // would store a link that points at no album at all (issue #87).
-  return url && /\/album\//.test(url) ? url : null;
+  // would store a link that points at no album at all (issue #87). The host must
+  // be Bandcamp's own — the autocomplete payload is an API response, and the
+  // resulting URL is both stored and fetched for the price lookup.
+  return url && /\/album\//.test(url) && isBandcampUrl(url) ? url : null;
 }
 
 function getQobuzAppIds() {
@@ -497,6 +526,7 @@ async function searchQobuz(artist, title, country = DEFAULT_COUNTRY) {
             item.artist &&
             item.artist.name &&
             item.url &&
+            isQobuzUrl(/^https?:\/\//.test(item.url) ? item.url : `https://www.qobuz.com${item.url}`) &&
             item.purchasable !== false,
         )
         .map((item) => ({

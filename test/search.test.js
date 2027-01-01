@@ -189,6 +189,47 @@ describe("toBandcampUrl (issue #87)", () => {
     assert.strictEqual(toBandcampUrl({}), null);
     assert.strictEqual(toBandcampUrl(null), null);
   });
+
+  it("returns null for an album URL on a foreign host — the payload is an API response and the URL gets stored/fetched", () => {
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "https://evil.example.com",
+        item_url_path: "/album/something",
+      }),
+      null,
+    );
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "https://bandcamp.com.evil.example.com",
+        item_url_path: "/album/something",
+      }),
+      null,
+    );
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "https://machinaesupremacy.bandcamp.com",
+        item_url_path: "/album/machinae-supremacy",
+      }),
+      "https://machinaesupremacy.bandcamp.com/album/machinae-supremacy",
+    );
+  });
+
+  it("returns null for a non-http(s) scheme even on a matching host (javascript://bandcamp.com parses with that hostname)", () => {
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "javascript://bandcamp.com",
+        item_url_path: "/album/something",
+      }),
+      null,
+    );
+    assert.strictEqual(
+      toBandcampUrl({
+        item_url_root: "ftp://bandcamp.com",
+        item_url_path: "/album/something",
+      }),
+      null,
+    );
+  });
 });
 
 describe("search module", () => {
