@@ -481,8 +481,21 @@ describe("releaseIdentity recording qualifiers (PR #86)", () => {
   });
 
   it("still removes segments that only identify an edition", () => {
-    for (const segment of ["(2017 Remaster)", "(Deluxe Edition)", "(Expanded Edition)", "(25th Anniversary)"]) {
+    for (const segment of [
+      "(2017 Remaster)",
+      "(Deluxe Edition)",
+      "(Expanded Edition)",
+      "(25th Anniversary)",
+      "(Remastered 2017)",
+      "(Version 2)",
+    ]) {
       assert.strictEqual(searchTestInternals.releaseIdentity(`Studio Album ${segment}`), base, segment);
+    }
+  });
+
+  it("keeps named qualifiers that contain an edition marker word (Copilot review, PR #86)", () => {
+    for (const segment of ["(Taylor's Version)", "(Taylor's Version) [Remastered]", "(Bonus Track)"]) {
+      assert.notStrictEqual(searchTestInternals.releaseIdentity(`Studio Album ${segment}`), base, segment);
     }
   });
 });
@@ -1918,6 +1931,45 @@ ${o.price}
         const results = await searchQobuz("Remix Band", "Remix Album", "FI");
         assert.strictEqual(results.length, 1);
         assert.ok(results[0].url.includes("111"), "the remix must remain a different release");
+      } finally {
+        restore();
+      }
+    });
+
+    it("searchQobuz does not treat a Hi-Res re-recording as the same release (Copilot review, PR #86)", async () => {
+      const restore = stubFetch((url) => {
+        if (url.includes("api.json")) {
+          return jsonResponse({
+            albums: {
+              items: [
+                {
+                  title: "Fearless",
+                  artist: { name: "Taylor Swift" },
+                  url: "/fi-en/album/fearless/111",
+                  purchasable: true,
+                  hires: false,
+                  maximum_bit_depth: 16,
+                  maximum_sampling_rate: 44.1,
+                },
+                {
+                  title: "Fearless (Taylor's Version)",
+                  artist: { name: "Taylor Swift" },
+                  url: "/fi-en/album/fearless-taylors-version/222",
+                  purchasable: true,
+                  hires: true,
+                  maximum_bit_depth: 24,
+                  maximum_sampling_rate: 96,
+                },
+              ],
+            },
+          });
+        }
+        return textResponse("<html><body>no price data</body></html>");
+      });
+      try {
+        const results = await searchQobuz("Taylor Swift", "Fearless", "FI");
+        assert.strictEqual(results.length, 1);
+        assert.ok(results[0].url.includes("111"), "the re-recording must remain a different release");
       } finally {
         restore();
       }

@@ -445,19 +445,28 @@ function stripEditionWords(value) {
 
 // Release identity for the Hi-Res preference (Copilot review, PR #86): a
 // parenthetical/bracketed segment with an edition marker (remaster, deluxe,
-// ...) describes the same release and is removed. Segments that also name a
-// recording variant (live, acoustic, instrumental, demo, orchestral, remix) are kept
-// even when they contain "version" or "edition" — those are different
-// recordings, not editions of the base release. EDITION_MARKERS is
-// case-sensitive and global, so test a lowercase copy with a non-global regex.
+// ...) describes the same release and is removed — but only when nothing named
+// remains once the marker words, numbers/ordinals ("2017", "25th") and
+// punctuation are taken away. A segment that also names a recording variant
+// (live, acoustic, instrumental, demo, orchestral, remix) or any other named
+// qualifier ("Taylor's Version") is kept: those are different recordings, not
+// editions of the base release. EDITION_MARKERS is case-sensitive and global,
+// so test a lowercase copy with a non-global regex.
 const EDITION_MARKER_TEST = new RegExp(EDITION_MARKERS.source);
 const RECORDING_QUALIFIER_TEST = /\b(?:live|acoustic|instrumental|demo|orchestral|remix)\b/i;
+const EDITION_NUMBER_TEST = /^\d+(?:st|nd|rd|th)?$/;
 function releaseIdentity(title) {
   const stripped = String(title || "").replace(/\([^)]*\)|\[[^\]]*\]/g, (seg) => {
     const lower = seg.toLowerCase();
     const isEdition = EDITION_MARKER_TEST.test(lower);
     const isRecordingVariant = RECORDING_QUALIFIER_TEST.test(lower);
-    return isEdition && !isRecordingVariant ? " " : seg;
+    if (!isEdition || isRecordingVariant) return seg;
+    const hasNamedRemainder = lower
+      .replace(EDITION_MARKERS, " ")
+      .replace(/[^a-z0-9]+/g, " ")
+      .split(" ")
+      .some((token) => token && !EDITION_NUMBER_TEST.test(token));
+    return hasNamedRemainder ? seg : " ";
   });
   return normalizeText(stripped);
 }
