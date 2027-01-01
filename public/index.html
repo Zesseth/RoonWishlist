@@ -205,6 +205,7 @@
       margin-right: 8px;
       color: var(--muted);
     }
+    .results .store-price { margin-left: 8px; font-size: 12px; color: var(--muted); }
     .results a { color: var(--accent); text-decoration: none; word-break: break-all; }
     .results a:hover { text-decoration: underline; }
     .results li { padding: 8px 4px; border-bottom: 1px solid var(--border); }
@@ -1173,6 +1174,35 @@
       }
     }
 
+    function formatPrice(price, currency) {
+      const code = String(currency || "").trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(code) || typeof price !== "number" || !Number.isFinite(price) || price < 0) {
+        return "";
+      }
+      try {
+        return new Intl.NumberFormat(undefined, { style: "currency", currency: code }).format(price);
+      } catch {
+        // Unknown currency code: show no amount rather than an ambiguous number.
+        return "";
+      }
+    }
+
+    function storePriceText(r) {
+      if (!r) return "";
+      const displayPrice = typeof r.displayPrice === "string" ? r.displayPrice.trim() : "";
+      const text = displayPrice || (typeof r.price === "number" && Number.isFinite(r.price) && r.price >= 0
+        ? formatPrice(r.price, r.currency)
+        : "");
+      if (!text) return "";
+      return (r.priceMinimum === true ? "from " : "") + text;
+    }
+
+    // Stored links are validated on write (src/wishlist.js), but wishlist.json can
+    // also be hand-edited: never put a non-http(s) URL into an href.
+    function safeUrl(u) {
+      return /^https?:\/\//i.test(String(u || "")) ? u : "#";
+    }
+
     function renderStoreResults(box, results, fallbackArtist, fallbackTitle) {
       const list = document.createElement("ul");
       list.className = "list";
@@ -1180,10 +1210,17 @@
         const item = document.createElement("li");
         const left = document.createElement("div");
         left.style.minWidth = "0";
+        // Store-provided price only: the store's own formatted string when we
+        // have it, otherwise the numeric price in a known currency. No verified
+        // price or currency means no amount — never an estimate or a bare number.
+        const priceText = storePriceText(r);
         left.innerHTML =
           '<span class="store">' + esc(r.store) + '</span>' +
-          '<a href="' + esc(r.url) + '" target="_blank" rel="noopener">' +
-          esc(r.artist || fallbackArtist) + ' &mdash; ' + esc(r.title || fallbackTitle) + '</a>';
+          '<a href="' + esc(safeUrl(r.url)) + '" target="_blank" rel="noopener">' +
+          esc(r.artist || fallbackArtist) + ' &mdash; ' + esc(r.title || fallbackTitle) + '</a>' +
+          (priceText
+            ? '<span class="store-price">' + esc(priceText) + (r.quality ? ' &middot; ' + esc(r.quality) : '') + '</span>'
+            : '');
         item.appendChild(left);
         list.appendChild(item);
       }
