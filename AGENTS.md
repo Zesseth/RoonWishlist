@@ -179,6 +179,12 @@ point), permanently — never the state of one branch.
   directly to main; create a feature branch and open a PR. If a push to `main`
   reports "Bypassed rule violations", that push should not have happened — stop and
   tell the user.
+- **ALL pull requests are created as DRAFT** (`gh pr create --draft ...`). Never
+  open a PR as "ready for review" and never mark one ready without the user's
+  explicit, per-PR approval. Reason: GitHub Copilot auto-reviews all non-draft
+  PRs, and the user gates that step personally — draft PRs are invisible to
+  Copilot review. If asked to mark a PR ready, confirm first: "Marking this
+  ready will trigger automatic Copilot review — confirm?"
 
 ## Development environment
 
