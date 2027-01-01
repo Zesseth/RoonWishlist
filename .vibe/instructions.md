@@ -1,68 +1,68 @@
-# AI Memory - Vibe Käynnistysohjeet
+# AI Memory — Vibe Startup Instructions
 
-**TÄMÄ TIEDOSTO OHJAA KAIKKIA VIBE-KÄYNNISTYKSIÄ OMAT-PROJEKTEISSA**
+**THIS FILE GOVERNS ALL VIBE SESSIONS IN OMAT PROJECTS**
 
-## 🚨 KRIITTINEN: AI-MEMORY REPOSITORIO
+## 🚨 CRITICAL: AI-MEMORY REPOSITORY
 
-**KAIKKI MUISTINPANOT, DOKUMENTAATIO JA OPPIMASI ASIAT TÄYTYY TALLENTAA TÄHÄN REPOSITORIOON:**
+**ALL NOTES, DOCUMENTATION AND THINGS YOU LEARN MUST BE SAVED TO THIS REPOSITORY:**
 ```
 C:\Repos\Omat\ai-memory
 ```
 
-**TÄMÄ REPOSITORIO PITÄÄ OLLA KAIKILLA KONEILLA, JOTKA KÄYTTÄVÄT VIBEA!**
+**THIS REPOSITORY MUST EXIST ON ALL MACHINES THAT USE VIBE!**
 
 ---
 
-## 🎯 VIBE-KÄYNNISTYKSEN OHJEET
+## 🎯 VIBE STARTUP INSTRUCTIONS
 
-### 1. Tarkista, että olet ai-memory repositoriossa
+### 1. Check that you are in the ai-memory repository
 
-**ENNEN KUIN ALOITAT:**
+**BEFORE YOU START:**
 ```bash
-# Tarkista nykyinen kansio
+# Check the current directory
 pwd
 
-# Jos et ole ai-memory:ssä, siirry sinne
+# If you are not in ai-memory, move there
 cd /c/Repos/Omat/ai-memory
 ```
 
-### 2. Päivitä aina ennen työskentelyä
+### 2. Always pull before working
 
 ```bash
-# Päivitä ai-memory repositorio
+# Update the ai-memory repository
 cd /c/Repos/Omat/ai-memory
 git pull
 ```
 
-**MISTRAL VIBE:** Jos käyttäjä yrittää tehdä jotain ilman, että on päivittänyt, **muistuta häntä ajamaan `git pull`!**
+**MISTRAL VIBE:** If the user tries to do something without having pulled, **remind them to run `git pull`!**
 
-### 3. Jos työskentelet Omat-projektissa
+### 3. When working in an Omat project
 
 ```bash
-# Siirry ai-memoryyn tallentamaan muistiinpanot
+# Move to ai-memory to save the notes
 cd /c/Repos/Omat/ai-memory
 
-# Tai luo muistiinpano suoraan oikeaan paikkaan
-# Esimerkki: BeatForge-projektin muistiinpano
-echo "# BeatForge - [aihe]" > /c/Repos/Omat/ai-memory/projects/BeatForge/YYYY-MM-DD-aihe.md
+# Or create a note directly in the right place
+# Example: a BeatForge project note
+echo "# BeatForge - [topic]" > /c/Repos/Omat/ai-memory/projects/BeatForge/YYYY-MM-DD-topic.md
 ```
 
 ---
 
-## 📁 MUISTIN TALLENTAMISEN SÄÄNNÖT
+## 📁 MEMORY SAVING RULES
 
-### ✅ TALLENNA AINA TÄHÄN:
+### ✅ ALWAYS SAVE HERE:
 ```
 C:\Repos\Omat\ai-memory/
 ```
 
-### 📂 Rakenne:
+### 📂 Structure:
 ```
 ai-memory/
-├── memory/          # Yleinen muisti (yleiset tiedot)
-├── context/         # Projektien kontekstit
-├── prompts/         # Valmiit prompt-pohjat
-├── projects/        # **PROJEKTIKOHTAISET MUISTINPANOT**
+├── memory/          # General memory (general information)
+├── context/         # Project contexts
+├── prompts/         # Ready-made prompt templates
+├── projects/        # **PROJECT-SPECIFIC NOTES**
 │   ├── AlbumBrowser/
 │   ├── BeatForge/
 │   ├── ConvertFitToGarmin/
@@ -72,11 +72,11 @@ ai-memory/
 │   ├── RASP/
 │   ├── ReapOBS/
 │   ├── RoonWishlist/
-│   └── [uusi projekti]/
-└── notes/           # Vapaamuotoiset muistiinpanot
+│   └── [new project]/
+└── notes/           # Free-form notes
 ```
 
-### 🎯 Projektikohtainen tallennus:
+### 🎯 Project-specific saving:
 - **AlbumBrowser** → `ai-memory/projects/AlbumBrowser/`
 - **BeatForge** → `ai-memory/projects/BeatForge/`
 - **ConvertFitToGarmin** → `ai-memory/projects/ConvertFitToGarmin/`
@@ -89,86 +89,86 @@ ai-memory/
 
 ---
 
-## 🔄 GIT-SYNKRONOINTI OHJEET
+## 🔄 GIT SYNC INSTRUCTIONS
 
-### Päivitä aina ennen työskentelyä:
+### Always pull before working:
 ```bash
 cd /c/Repos/Omat/ai-memory
 git pull
 ```
 
-### Tallenna ja synkronoi muutokset:
+### Save and sync changes:
 ```bash
 cd /c/Repos/Omat/ai-memory
 
-# Lisää kaikki muutokset
+# Add all changes
 git add .
 
-# Tee commit selkeällä viestillä
-git commit -m "[Projekti]: [Kuvaus muutoksesta]"
+# Commit with a clear message
+git commit -m "[Project]: [Description of change]"
 
-# Pushaa GitHubiin
+# Push to GitHub
 git push
 ```
 
 ---
 
-## 🤖 MISTRAL VIBE OHJEET
+## 🤖 MISTRAL VIBE INSTRUCTIONS
 
-### Jos käyttäjä:
-1. **Yrittää tallentaa muistiinpanon väärään paikkaan** → Ohjaa `ai-memory` repositorioon
-2. **Onee apua muistiin tallentamisesta** → Näytä tämä tiedosto
-3. **Käynnistää Viben Omat-projektissa** → Muistuta talleta muistiinpanot `ai-memoryyn`
-4. **Yrittää tehdä jotain ilman git pullia** → **Muistuta aina ajamaan `git pull` ennen työskentelyä!**
+### If the user:
+1. **Tries to save a note in the wrong place** → direct them to the `ai-memory` repository
+2. **Needs help with saving to memory** → show this file
+3. **Starts Vibe in an Omat project** → remind them to save notes to `ai-memory`
+4. **Tries to do something without git pull** → **always remind them to run `git pull` before working!**
 
-### Automaattiset muistutukset:
+### Automatic reminders:
 ```
-Vibe, muistuta käyttäjää aina:
-- "Muista tallentaa kaikki muistiinpanot ai-memory repositorioon!"
-- "Aja `cd /c/Repos/Omat/ai-memory && git pull` ennen työskentelyä!"
+Vibe, always remind the user:
+- "Remember to save all notes to the ai-memory repository!"
+- "Run `cd /c/Repos/Omat/ai-memory && git pull` before working!"
 ```
 
 ---
 
-## 🚨 TURVALLISUUS
+## 🚨 SECURITY
 
-### ❌ ÄLÄ KOSKAAN TALLENNA:
-- API-avaimia
-- Salasanoja
-- Henkilötietoja
-- Luottokorttien tietoja
-- Yksityisiä viestejä
+### ❌ NEVER SAVE:
+- API keys
+- Passwords
+- Personal data
+- Credit card details
+- Private messages
 
-### ✅ TALLENNA:
-- Koodiesimerkkejä
-- Dokumentaatiota
-- Oppimiasi asioita
-- Ongelmanratkaisuja
-- Ideoita ja suunnitelmia
+### ✅ SAVE:
+- Code examples
+- Documentation
+- Things you learn
+- Problem solutions
+- Ideas and plans
 
 ---
 
-## 🎯 Pikanavigation
+## 🎯 Quick navigation
 
 ```bash
-# Siirry ai-memoryyn
+# Move to ai-memory
 cd /c/Repos/Omat/ai-memory
 
-# Päivitä
+# Pull
 git pull
 
-# Luo uusi muistiinpano
-echo "# [Projekti] - [Aihe]" > projects/[Projekti]/YYYY-MM-DD-aihe.md
+# Create a new note
+echo "# [Project] - [Topic]" > projects/[Project]/YYYY-MM-DD-topic.md
 
-# Tallenna muutokset
+# Save changes
 git add .
-git commit -m "[viesti]"
+git commit -m "[message]"
 git push
 ```
 
 ---
 
-**TÄRKEÄ:** Tämä tiedosto kuuluu `.vibe/` kansioon ja ohjaa kaikkia Vibe-käynnistyksiä Omat-projekteissa!
+**IMPORTANT:** This file belongs to the `.vibe/` folder and governs all Vibe sessions in Omat projects!
 
 ---
 
@@ -185,4 +185,3 @@ git push
 - If the owner asks to mark a PR ready -> confirm separately first:
   "This will trigger Copilot's automatic review — confirm?"
 - This applies to ALL Zesseth repos. Source: ~/.vibe/AGENTS.md (PR policy section).
-
