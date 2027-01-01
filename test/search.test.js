@@ -488,13 +488,17 @@ describe("releaseIdentity recording qualifiers (PR #86)", () => {
       "(25th Anniversary)",
       "(Remastered 2017)",
       "(Version 2)",
+      "(Bonus Track)",
+      "(Limited Edition)",
+      "(Special Edition)",
+      "(International Version)",
     ]) {
       assert.strictEqual(searchTestInternals.releaseIdentity(`Studio Album ${segment}`), base, segment);
     }
   });
 
   it("keeps named qualifiers that contain an edition marker word (Copilot review, PR #86)", () => {
-    for (const segment of ["(Taylor's Version)", "(Taylor's Version) [Remastered]", "(Bonus Track)"]) {
+    for (const segment of ["(Taylor's Version)", "(Taylor's Version) [Remastered]"]) {
       assert.notStrictEqual(searchTestInternals.releaseIdentity(`Studio Album ${segment}`), base, segment);
     }
   });

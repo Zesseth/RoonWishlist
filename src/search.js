@@ -446,15 +446,20 @@ function stripEditionWords(value) {
 // Release identity for the Hi-Res preference (Copilot review, PR #86): a
 // parenthetical/bracketed segment with an edition marker (remaster, deluxe,
 // ...) describes the same release and is removed — but only when nothing named
-// remains once the marker words, numbers/ordinals ("2017", "25th") and
-// punctuation are taken away. A segment that also names a recording variant
-// (live, acoustic, instrumental, demo, orchestral, remix) or any other named
-// qualifier ("Taylor's Version") is kept: those are different recordings, not
-// editions of the base release. EDITION_MARKERS is case-sensitive and global,
-// so test a lowercase copy with a non-global regex.
+// remains once the marker words, edition numbers/ordinals ("2017", "25th"),
+// generic edition nouns and punctuation are taken away. A segment that also
+// names a recording variant (live, acoustic, instrumental, demo, orchestral,
+// remix) or any other named qualifier ("Taylor's Version") is kept: those are
+// different recordings, not editions of the base release. Generic edition
+// words ("Bonus Track", "Limited Edition") are naming only — the same album
+// with extra material or a market label — so they do not make a distinct
+// release (owner decision, PR #86). These words are deliberately local to
+// releaseIdentity: adding them to the shared EDITION_MARKERS would also
+// change search scoring (stripEditionWords). EDITION_MARKERS is
+// case-sensitive and global, so test a lowercase copy with a non-global regex.
 const EDITION_MARKER_TEST = new RegExp(EDITION_MARKERS.source);
 const RECORDING_QUALIFIER_TEST = /\b(?:live|acoustic|instrumental|demo|orchestral|remix)\b/i;
-const EDITION_NUMBER_TEST = /^\d+(?:st|nd|rd|th)?$/;
+const EDITION_NONNAME_TEST = /^(?:\d+(?:st|nd|rd|th)?|tracks?|limited|special|international)$/;
 function releaseIdentity(title) {
   const stripped = String(title || "").replace(/\([^)]*\)|\[[^\]]*\]/g, (seg) => {
     const lower = seg.toLowerCase();
@@ -465,7 +470,7 @@ function releaseIdentity(title) {
       .replace(EDITION_MARKERS, " ")
       .replace(/[^a-z0-9]+/g, " ")
       .split(" ")
-      .some((token) => token && !EDITION_NUMBER_TEST.test(token));
+      .some((token) => token && !EDITION_NONNAME_TEST.test(token));
     return hasNamedRemainder ? seg : " ";
   });
   return normalizeText(stripped);
